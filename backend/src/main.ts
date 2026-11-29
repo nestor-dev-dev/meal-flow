@@ -24,7 +24,7 @@ async function bootstrap() {
 
   // Documentación interactiva Swagger UI en /api/docs
   const swaggerConfig = new DocumentBuilder()
-    .setTitle('MealFlow API')
+    .setTitle('API de Recetas y Planificación')
     .setDescription(
       'API REST de planificación de menús, recetas, ingredientes y red social.',
     )
@@ -33,7 +33,11 @@ async function bootstrap() {
     .build();
 
   const document = SwaggerModule.createDocument(app, swaggerConfig);
-  SwaggerModule.setup('api/docs', app, document);
+  SwaggerModule.setup('api/docs', app, document, {
+    swaggerOptions: {
+      persistAuthorization: true,
+    },
+  });
 
   const port = process.env.PORT ?? 3000;
   await app.listen(port);

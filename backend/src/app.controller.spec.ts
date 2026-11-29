@@ -15,8 +15,10 @@ describe('AppController', () => {
   });
 
   describe('root', () => {
-    it('should return "Hello World!"', () => {
-      expect(appController.getHello()).toBe('Hello World!');
+    it('should return the welcome HTML page with Swagger link', () => {
+      const html = appController.getHomePage();
+      expect(html).toContain('/api/docs');
+      expect(html).toContain('POST /auth/register');
     });
   });
 });
