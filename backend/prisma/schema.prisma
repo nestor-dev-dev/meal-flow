@@ -28,6 +28,13 @@ enum NivelActividad {
     MUY_ACTIVO
 }
 
+enum NivelInteres {
+    NULO
+    BAJO
+    MEDIO
+    ALTO
+}
+
 enum FrecuenciaCompra {
     SEMANAL
     QUINCENAL
@@ -46,6 +53,11 @@ enum Dieta {
     VEGANA
     KETO
     ALTA_PROTEINA
+    BAJA_EN_GRASA
+    BAJA_EN_AZUCARES
+    ALTA_EN_HIERRO
+    ALTA_EN_FIBRA
+    BAJA_EN_SODIO
 }
 
 enum UtensilioCocina {
@@ -107,9 +119,9 @@ model SubCategoria {
     @@map("food_subcategories")
 }
 
-// Archivo 3: seed_ingredientes.sql (957 filas de BEDCA) -> Sin índices extra
+// Archivo 3: seed_ingredientes.sql (957 filas de BEDCA) -> Autoincrement para altas de admin
 model Ingrediente {
-    id              Int      @id
+    id              Int      @id @default(autoincrement())
     name            String   @unique @db.VarChar(200)
     nutriscoreAprox String   @map("nutriscore_aprox") @db.Char(1)
     energyKcal      Decimal? @map("energy_kcal") @db.Decimal(7, 2)
@@ -161,6 +173,16 @@ model MedicionAlternativa {
     @@map("medicion_alternativa")
 }
 
+// Tabla independiente: Solicitudes de nuevos ingredientes para revisión de administrador
+model SolicitudIngrediente {
+    id              Int      @id @default(autoincrement())
+    nombre          String   @unique @db.VarChar(200)
+    vecesSolicitado Int      @default(1) @map("veces_solicitado")
+    fechaCreacion   DateTime @default(now()) @map("fecha_creacion") @db.Timestamptz(3)
+
+    @@map("solicitud_ingrediente")
+}
+
 // ============================================================================
 // 2. ENTIDAD USUARIO Y RED SOCIAL
 // ============================================================================
@@ -180,16 +202,17 @@ model Usuario {
     sexo              Sexo?
     altura            Int? // En cm
     nivelActividad    NivelActividad?   @map("nivel_actividad")
-    tiempoMaxCocina   Int?              @map("tiempo_max_cocina")
-    interesEnAprender Boolean           @default(false) @map("interes_en_aprender")
-    frecCompra        FrecuenciaCompra? @map("frec_compra")
-    objetivoCalorico  ObjetivoCalorico? @map("objetivo_calorico")
+    tiempoMaxCocina   Int               @default(45) @map("tiempo_max_cocina")
+    interesEnAprender NivelInteres      @default(MEDIO) @map("interes_en_aprender")
+    frecCompra        FrecuenciaCompra  @default(SEMANAL) @map("frec_compra")
+    objetivoCalorico  ObjetivoCalorico  @default(MANTENER) @map("objetivo_calorico")
     ritmoVarianzaPeso Decimal?          @map("ritmo_varianza_peso") @db.Decimal(4, 2)
     dieta             Dieta[]           @default([])
-    utensiliosCocina  UtensilioCocina[] @default([]) @map("utensilios_cocina")
+    utensiliosCocina  UtensilioCocina[] @default([SARTEN, OLLA, OLLA_EXPRES, HORNO, MICROONDAS]) @map("utensilios_cocina")
     horarioSemanal    Json?             @map("horario_semanal") @db.JsonB
     numSeguidores     Int               @default(0) @map("num_seguidores") // 🟠 TRIGGERED
     numSeguidos       Int               @default(0) @map("num_seguidos") // 🟠 TRIGGERED
+    fechaCreacion     DateTime          @default(now()) @map("fecha_creacion") @db.Timestamptz(3)
 
     // Relaciones
     seguidores       Sigue[]                @relation("UsuarioSeguido")
@@ -223,31 +246,40 @@ model Sigue {
 // ============================================================================
 
 model Receta {
-    id               Int               @id @default(autoincrement()) // 🟢 KEY
-    userId           Int?              @map("user_id") // FK Nullable (Crea 1:N)
-    puntuacionSalud  Int               @map("puntuacion_salud") // 🔵 INDEX + 🟠 TRIGGERED
-    calorias         Decimal           @db.Decimal(7, 2) // 🔵 INDEX + 🟠 TRIGGERED
-    foto             String?
-    nombre           String            @db.VarChar(150)
-    videoUrl         String?           @map("video_url")
-    pasos            Json              @default("[]") @db.JsonB
-    descripcion      String?           @db.Text
-    tiempos          Int[]             @default([]) // 🟠 TRIGGERED
-    tiemposDobles    Int[]             @default([]) @map("tiempos_dobles") // 🟠 TRIGGERED
-    tiempoMedio      Int               @map("tiempo_medio") // 🔵 INDEX + 🟠 TRIGGERED
-    tiempoDobleMedio Int               @map("tiempo_doble_medio") // 🔵 INDEX + 🟠 TRIGGERED
-    dificultad       Dificultad
-    raciones         Int
-    maxNevera        Int               @map("max_nevera")
-    esCongelable     Boolean           @default(false) @map("es_congelable")
-    tipoComida       TipoComida[]      @default([]) @map("tipo_comida")
-    utensiliosCocina UtensilioCocina[] @default([]) @map("utensilios_cocina")
-    proteinas        Decimal           @db.Decimal(7, 2) // 🟠 TRIGGERED
-    carbohidratos    Decimal           @db.Decimal(7, 2) // 🟠 TRIGGERED
-    grasas           Decimal           @db.Decimal(7, 2) // 🟠 TRIGGERED
-    notaMedia        Decimal?          @map("nota_media") @db.Decimal(3, 2) // 🔵 INDEX + 🟠 TRIGGERED (NULL = sin reseñas)
-    fechaBaja        DateTime?         @map("fecha_baja") @db.Timestamptz(3)
-    tipoPlato        TipoPlato         @map("tipo_plato") // 🔵 INDEX
+    id                  Int               @id @default(autoincrement()) // 🟢 KEY
+    userId              Int?              @map("user_id") // FK Nullable (Crea 1:N)
+    puntuacionSalud     Int               @default(0) @map("puntuacion_salud") // 🔵 INDEX + 🟠 TRIGGERED
+    calorias            Decimal           @default(0) @db.Decimal(7, 2) // Por 1 ración - 🔵 INDEX + 🟠 TRIGGERED
+    foto                String?
+    nombre              String            @db.VarChar(150)
+    videoUrl            String?           @map("video_url")
+    pasos               Json              @default("[]") @db.JsonB
+    descripcion         String?           @db.Text
+    sumaTiempos         Int               @default(0) @map("suma_tiempos") // 🟠 TRIGGERED
+    numVotosTiempo      Int               @default(0) @map("num_votos_tiempo") // 🟠 TRIGGERED
+    sumaTiemposDobles   Int               @default(0) @map("suma_tiempos_dobles") // 🟠 TRIGGERED
+    numVotosTiempoDoble Int               @default(0) @map("num_votos_tiempo_doble") // 🟠 TRIGGERED
+    tiempoMedio         Int               @default(0) @map("tiempo_medio") // 🔵 INDEX + 🟠 TRIGGERED
+    tiempoDobleMedio    Int               @default(0) @map("tiempo_doble_medio") // 🔵 INDEX + 🟠 TRIGGERED
+    dificultad          Dificultad
+    raciones            Int
+    maxNevera           Int               @default(3) @map("max_nevera")
+    esCongelable        Boolean           @default(false) @map("es_congelable")
+    tipoComida          TipoComida[]      @default([]) @map("tipo_comida") // 🔵 GIN INDEX
+    utensiliosCocina    UtensilioCocina[] @default([]) @map("utensilios_cocina") // 🔵 GIN INDEX
+    proteinas           Decimal           @default(0) @db.Decimal(7, 2) // Por 1 ración - 🟠 TRIGGERED
+    carbohidratos       Decimal           @default(0) @db.Decimal(7, 2) // Por 1 ración - 🟠 TRIGGERED
+    grasas              Decimal           @default(0) @db.Decimal(7, 2) // Por 1 ración - 🟠 TRIGGERED
+    azucares            Decimal           @default(0) @db.Decimal(7, 2) // Por 1 ración - 🟠 TRIGGERED
+    fibra               Decimal           @default(0) @db.Decimal(7, 2) // Por 1 ración - 🟠 TRIGGERED
+    grasasSaturadas     Decimal           @default(0) @map("grasas_saturadas") @db.Decimal(7, 2) // Por 1 ración - 🟠 TRIGGERED
+    sodio               Decimal           @default(0) @db.Decimal(9, 2) // En mg por 1 ración - 🟠 TRIGGERED
+    hierro              Decimal           @default(0) @db.Decimal(7, 2) // En mg por 1 ración - 🟠 TRIGGERED
+    notaMedia           Decimal?          @map("nota_media") @db.Decimal(3, 2) // 🔵 INDEX + 🟠 TRIGGERED (NULL = sin reseñas)
+    numGuardados        Int               @default(0) @map("num_guardados") // 🟠 TRIGGERED
+    fechaCreacion       DateTime          @default(now()) @map("fecha_creacion") @db.Timestamptz(3)
+    fechaBaja           DateTime?         @map("fecha_baja") @db.Timestamptz(3)
+    tipoPlato           TipoPlato         @map("tipo_plato") // 🔵 INDEX
 
     // Relaciones
     creador      Usuario?            @relation("UsuarioCreaReceta", fields: [userId], references: [id], onDelete: SetNull)
@@ -257,7 +289,7 @@ model Receta {
     algoritmo    AlgoritmoReceta[]
     casillasMenu CasillaMenu[]
 
-    // 🔵 ÍNDICES DE RECETA SEGÚN DIAGRAMA ER
+    // 🔵 ÍNDICES DE RECETA
     @@index([userId])
     @@index([puntuacionSalud])
     @@index([calorias])
@@ -265,6 +297,8 @@ model Receta {
     @@index([tiempoDobleMedio])
     @@index([notaMedia])
     @@index([tipoPlato])
+    @@index([tipoComida], type: Gin)
+    @@index([utensiliosCocina], type: Gin)
     @@map("receta")
 }
 
@@ -278,6 +312,7 @@ model RecetaIngrediente {
     ingrediente Ingrediente @relation(fields: [ingredienteId], references: [id], onDelete: Restrict)
 
     @@id([recetaId, ingredienteId]) // 🟢 KEY compuesta
+    @@index([ingredienteId]) // 🔵 INDEX inverso (cruces de alergias y búsquedas por ingrediente)
     @@map("receta_ingrediente")
 }
 
@@ -365,20 +400,24 @@ model Menu {
     @@map("menu")
 }
 
-// Entidad Débil: Casilla Menú
+// Entidad Débil: Casilla Menú (Opción A: PK simple + UNIQUE compuesto por menuId)
 model CasillaMenu {
-    menuId       Int        @map("menu_id")
-    fecha        DateTime   @db.Date
-    tipoComida   TipoComida @map("tipo_comida")
-    tipoPlato    TipoPlato  @map("tipo_plato")
-    numPers      Int        @map("num_pers")
-    puedeCocinar Boolean    @map("puede_cocinar")
-    esTupper     Boolean    @default(false) @map("es_tupper")
-    recetaId     Int?       @map("receta_id")
+    id              Int        @id @default(autoincrement()) // 🟢 KEY simple (autorreferencia tuppers y Reroll)
+    menuId          Int        @map("menu_id")
+    fecha           DateTime   @db.Date
+    tipoComida      TipoComida @map("tipo_comida")
+    tipoPlato       TipoPlato  @map("tipo_plato")
+    numPers         Int        @map("num_pers")
+    puedeCocinar    Boolean    @map("puede_cocinar")
+    racionesCocinar Int        @default(1) @map("raciones_cocinar") // 0 si es tupper, 1 normal, 2+ si cocina para tuppers
+    casillaOrigenId Int?       @map("casilla_origen_id") // NULL = no es tupper; Int = apunta a la casilla donde se cocina
+    recetaId        Int?       @map("receta_id")
 
-    menu   Menu    @relation(fields: [menuId], references: [id], onDelete: Cascade)
-    receta Receta? @relation(fields: [recetaId], references: [id], onDelete: Restrict)
+    menu             Menu          @relation(fields: [menuId], references: [id], onDelete: Cascade)
+    receta           Receta?       @relation(fields: [recetaId], references: [id], onDelete: Restrict)
+    casillaOrigen    CasillaMenu?  @relation("TupperOrigen", fields: [casillaOrigenId], references: [id], onDelete: SetNull)
+    tuppersDerivados CasillaMenu[] @relation("TupperOrigen")
 
-    @@id([menuId, fecha, tipoComida, tipoPlato]) // 🟢 KEY compuesta de 4 elementos
+    @@unique([menuId, fecha, tipoComida, tipoPlato]) // 🔵 INDEX único compuesto (acelera WHERE menu_id = X)
     @@map("casilla_menu")
 }
