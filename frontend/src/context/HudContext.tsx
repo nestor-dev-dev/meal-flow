@@ -34,8 +34,8 @@ export const DEFAULT_NAV_COLORS: NavColorMap = {
   menu: '#c4f22c',
   feed: '#f97316',
   compra: '#06b6d4',
-  crear: '#ff0000',
-  cuenta: '#a855f7',
+  crear: '#d400ff',
+  cuenta: '#8400ff',
   ajustes: '#fb678c',
 };
 

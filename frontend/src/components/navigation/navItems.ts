@@ -58,7 +58,7 @@ export const NAV_ITEMS: NavItemConfig[] = [
         to: '/crear',
         label: 'Crear',
         icon: Plus,
-        accent: '#ff0000',
+        accent: '#d400ff',
         mobileOrder: 3, // Centro exacto en móvil
         desktopOrder: 4, // Abajo en PC, justo encima de Cuenta
         isPrimary: true,
@@ -69,7 +69,7 @@ export const NAV_ITEMS: NavItemConfig[] = [
         to: '/cuenta',
         label: 'Cuenta',
         icon: User,
-        accent: '#a855f7',
+        accent: '#8400ff',
         mobileOrder: 5,
         desktopOrder: 5,
     },
