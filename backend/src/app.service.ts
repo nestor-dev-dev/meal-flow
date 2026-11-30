@@ -6,7 +6,7 @@ export class AppService {
   constructor(@Optional() private readonly authService?: AuthService) {}
 
   getHomePage(): string {
-    const serverToken = this.authService?.getLastDevToken() ?? '';
+    const serverAdminToken = this.authService?.getLastDevAdminToken() ?? '';
 
     return `<!DOCTYPE html>
 <html lang="es">
@@ -59,6 +59,17 @@ export class AppService {
       border-radius: 10px;
       padding: 16px;
       margin-bottom: 24px;
+    }
+    .no-admin-box {
+      display: none;
+      background: #2a2115;
+      border: 1px solid #6b4e1d;
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 24px;
+      font-size: 0.9rem;
+      color: #fcd34d;
+      line-height: 1.45;
     }
     .token-header {
       display: flex;
@@ -119,10 +130,14 @@ export class AppService {
 
     <section id="token-box" class="token-box">
       <div class="token-header">
-        <span id="token-label" class="token-title">Access Token activo</span>
+        <span id="token-label" class="token-title">Access Token de Admin activo</span>
         <button id="copy-btn" class="btn-copy" type="button">Copiar token</button>
       </div>
       <div id="token-value" class="token-value"></div>
+    </section>
+
+    <section id="no-admin-box" class="no-admin-box">
+      ⚠️ <strong>Sin Access Token de administrador activo.</strong> Inicia sesión en Swagger con una cuenta admin (<code>POST /auth/login</code>) para que aparezca aquí listo para copiar.
     </section>
 
     <h2>¿Cómo autenticarse en Swagger?</h2>
@@ -141,7 +156,7 @@ export class AppService {
 
   <script>
     (function () {
-      const serverToken = ${JSON.stringify(serverToken)};
+      const serverAdminToken = ${JSON.stringify(serverAdminToken)};
 
       function getSwaggerToken() {
         try {
@@ -164,25 +179,45 @@ export class AppService {
         }
       }
 
-      const token = serverToken || getSwaggerToken();
-      if (!token) return;
+      function isValidAdminToken(jwt) {
+        if (!jwt) return null;
+        const payload = decodePayload(jwt);
+        if (!payload || payload.esAdmin !== true) return null;
+        if (payload.exp && payload.exp * 1000 <= Date.now()) return null;
+        return payload;
+      }
 
-      const payload = decodePayload(token);
-      if (payload?.exp && payload.exp * 1000 <= Date.now()) return;
+      const candidates = [serverAdminToken, getSwaggerToken()];
+      let activeToken = '';
+      let activePayload = null;
+
+      for (const candidate of candidates) {
+        const payload = isValidAdminToken(candidate);
+        if (payload) {
+          activeToken = candidate;
+          activePayload = payload;
+          break;
+        }
+      }
+
+      if (!activeToken || !activePayload) {
+        document.getElementById('no-admin-box').style.display = 'block';
+        return;
+      }
 
       const box = document.getElementById('token-box');
       const label = document.getElementById('token-label');
       const valueEl = document.getElementById('token-value');
       const copyBtn = document.getElementById('copy-btn');
 
-      if (payload?.usuario) {
-        label.textContent = 'Access Token activo (@' + payload.usuario + ')';
+      if (activePayload.usuario) {
+        label.textContent = '👑 Access Token de Admin activo (@' + activePayload.usuario + ')';
       }
-      valueEl.textContent = token;
+      valueEl.textContent = activeToken;
       box.style.display = 'block';
 
       copyBtn.addEventListener('click', async () => {
-        await navigator.clipboard.writeText(token);
+        await navigator.clipboard.writeText(activeToken);
         copyBtn.textContent = '¡Copiado!';
         setTimeout(() => { copyBtn.textContent = 'Copiar token'; }, 1500);
       });

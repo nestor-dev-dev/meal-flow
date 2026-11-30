@@ -34,7 +34,7 @@ const PUBLIC_USER_SELECT = {
 
 @Injectable()
 export class AuthService {
-  private lastDevToken: { token: string; expiresAt: number } | null = null;
+  private lastDevAdminToken: { token: string; expiresAt: number } | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -126,15 +126,15 @@ export class AuthService {
     return user;
   }
 
-  getLastDevToken(): string | null {
-    if (process.env.NODE_ENV === 'production' || !this.lastDevToken) {
+  getLastDevAdminToken(): string | null {
+    if (process.env.NODE_ENV === 'production' || !this.lastDevAdminToken) {
       return null;
     }
-    if (Date.now() >= this.lastDevToken.expiresAt) {
-      this.lastDevToken = null;
+    if (Date.now() >= this.lastDevAdminToken.expiresAt) {
+      this.lastDevAdminToken = null;
       return null;
     }
-    return this.lastDevToken.token;
+    return this.lastDevAdminToken.token;
   }
 
   private async signToken(user: {
@@ -152,8 +152,8 @@ export class AuthService {
 
     const token = await this.jwtService.signAsync(payload);
 
-    if (process.env.NODE_ENV !== 'production') {
-      this.lastDevToken = {
+    if (process.env.NODE_ENV !== 'production' && user.esAdmin) {
+      this.lastDevAdminToken = {
         token,
         expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
       };
