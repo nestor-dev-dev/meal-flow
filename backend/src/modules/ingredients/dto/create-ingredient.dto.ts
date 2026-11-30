@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  IsArray,
   IsIn,
   IsInt,
   IsNotEmpty,
@@ -24,12 +25,23 @@ export class CreateIngredientDto {
   nutriscoreAprox!: (typeof NUTRISCORES)[number];
 
   @ApiProperty({
-    example: 1,
-    description: 'ID de la subcategoría en food_subcategories',
+    example: 100,
+    description: 'ID de la subcategoría principal (100 para pruebas)',
   })
   @IsInt()
   @Min(1)
   subcategoryId!: number;
+
+  @ApiPropertyOptional({
+    type: [Number],
+    example: [],
+    description: 'IDs opcionales de subcategorías secundarias extra',
+  })
+  @IsOptional()
+  @IsArray()
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  secondarySubcategoryIds?: number[];
 
   @ApiPropertyOptional({ example: 120.5 })
   @IsOptional()
