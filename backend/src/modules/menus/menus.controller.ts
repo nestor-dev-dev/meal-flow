@@ -1,0 +1,152 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseIntPipe,
+  Patch,
+  Post,
+} from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
+import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
+import type { JwtPayload } from '../../common/interfaces/jwt-payload.interface.js';
+import { CreateCasillaDto } from './dto/create-casilla.dto.js';
+import { CreateMenuDto } from './dto/create-menu.dto.js';
+import { UpdateCasillaDto } from './dto/update-casilla.dto.js';
+import { UpdateMenuDto } from './dto/update-menu.dto.js';
+import { MenusService } from './menus.service.js';
+
+@ApiTags('Menus')
+@ApiBearerAuth()
+@Controller('menus')
+export class MenusController {
+  constructor(private readonly menusService: MenusService) {}
+
+  @Get()
+  @ApiOperation({ summary: 'Listar todos los menús del usuario autenticado' })
+  findMine(@CurrentUser() user: JwtPayload) {
+    return this.menusService.findMine(user.sub);
+  }
+
+  @Post()
+  @ApiOperation({ summary: 'Crear un nuevo menú para un rango de fechas' })
+  create(@CurrentUser() user: JwtPayload, @Body() dto: CreateMenuDto) {
+    return this.menusService.create(user.sub, dto);
+  }
+
+  @Get(':id')
+  @ApiOperation({ summary: 'Ver detalle completo de un menú con sus casillas y tuppers' })
+  @ApiParam({
+    name: 'id',
+    description: 'ID del menú',
+    schema: { type: 'integer', default: 1 },
+  })
+  findOne(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.menusService.findOne(id, user);
+  }
+
+  @Patch(':id')
+  @ApiOperation({ summary: 'Editar fechas o lista de la compra de un menú' })
+  @ApiParam({
+    name: 'id',
+    description: 'ID del menú a editar',
+    schema: { type: 'integer', default: 1 },
+  })
+  update(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: UpdateMenuDto,
+  ) {
+    return this.menusService.update(id, user, dto);
+  }
+
+  @Delete(':id')
+  @ApiOperation({ summary: 'Eliminar un menú y todas sus casillas en cascada' })
+  @ApiParam({
+    name: 'id',
+    description: 'ID del menú a eliminar',
+    schema: { type: 'integer', default: 1 },
+  })
+  remove(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.menusService.remove(id, user);
+  }
+
+  @Post(':id/casillas')
+  @ApiOperation({ summary: 'Añadir una casilla de comida (o tupper) a un menú' })
+  @ApiParam({
+    name: 'id',
+    description: 'ID del menú',
+    schema: { type: 'integer', default: 1 },
+  })
+  addCasilla(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: CreateCasillaDto,
+  ) {
+    return this.menusService.addCasilla(id, user, dto);
+  }
+
+  @Patch(':id/casillas/:casillaId')
+  @ApiOperation({ summary: 'Editar una casilla de un menú' })
+  @ApiParam({
+    name: 'id',
+    description: 'ID del menú',
+    schema: { type: 'integer', default: 1 },
+  })
+  @ApiParam({
+    name: 'casillaId',
+    description: 'ID de la casilla a editar',
+    schema: { type: 'integer', default: 1 },
+  })
+  updateCasilla(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('casillaId', ParseIntPipe) casillaId: number,
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: UpdateCasillaDto,
+  ) {
+    return this.menusService.updateCasilla(id, casillaId, user, dto);
+  }
+
+  @Delete(':id/casillas/:casillaId')
+  @ApiOperation({ summary: 'Eliminar una casilla de un menú' })
+  @ApiParam({
+    name: 'id',
+    description: 'ID del menú',
+    schema: { type: 'integer', default: 1 },
+  })
+  @ApiParam({
+    name: 'casillaId',
+    description: 'ID de la casilla a eliminar',
+    schema: { type: 'integer', default: 2 },
+  })
+  removeCasilla(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('casillaId', ParseIntPipe) casillaId: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.menusService.removeCasilla(id, casillaId, user);
+  }
+
+  @Post(':id/lista-compra')
+  @ApiOperation({
+    summary: 'Calcular y guardar automáticamente la lista de la compra del menú',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'ID del menú',
+    schema: { type: 'integer', default: 1 },
+  })
+  generarListaCompra(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.menusService.generarListaCompra(id, user);
+  }
+}
