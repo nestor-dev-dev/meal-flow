@@ -7,6 +7,7 @@ import { AdminGuard } from './common/guards/admin.guard.js';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { IngredientsModule } from './modules/ingredients/ingredients.module.js';
+import { RecipesModule } from './modules/recipes/recipes.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 
@@ -19,6 +20,7 @@ import { PrismaModule } from './prisma/prisma.module.js';
     AuthModule,
     UsersModule,
     IngredientsModule,
+    RecipesModule,
   ],
   controllers: [AppController],
   providers: [
