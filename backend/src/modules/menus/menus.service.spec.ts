@@ -7,6 +7,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TipoComida, TipoPlato } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { PoolBuilderService } from '../algorithm/pool-builder.service.js';
 import { MenusService } from './menus.service.js';
 
 const OWNER = { sub: 2, usuario: 'demo', correo: 'd@e.com', esAdmin: false };
@@ -46,6 +47,7 @@ describe('MenusService', () => {
       findMany: ReturnType<typeof vi.fn>;
     };
   };
+  let poolBuilder: { construirPool: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     prisma = {
@@ -71,7 +73,11 @@ describe('MenusService', () => {
         findMany: vi.fn().mockResolvedValue([]),
       },
     };
-    service = new MenusService(prisma as unknown as PrismaService);
+    poolBuilder = { construirPool: vi.fn() };
+    service = new MenusService(
+      prisma as unknown as PrismaService,
+      poolBuilder as unknown as PoolBuilderService,
+    );
   });
 
   describe('Menús CRUD y permisos', () => {

@@ -10,9 +10,14 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
+import { Public } from '../../common/decorators/public.decorator.js';
 import type { JwtPayload } from '../../common/interfaces/jwt-payload.interface.js';
 import { CreateCasillaDto } from './dto/create-casilla.dto.js';
 import { CreateMenuDto } from './dto/create-menu.dto.js';
+import {
+  GenerateMenuDto,
+  PreviewMenuInvitadoDto,
+} from './dto/generate-menu.dto.js';
 import { UpdateCasillaDto } from './dto/update-casilla.dto.js';
 import { UpdateListaCompraItemDto } from './dto/update-lista-compra-item.dto.js';
 import { UpdateMenuDto } from './dto/update-menu.dto.js';
@@ -23,6 +28,25 @@ import { MenusService } from './menus.service.js';
 @Controller('menus')
 export class MenusController {
   constructor(private readonly menusService: MenusService) {}
+
+  @Public()
+  @Post('preview')
+  @ApiOperation({
+    summary:
+      'Generar previsualización de menú en modo invitado (stateless, no guarda en BD)',
+  })
+  previewInvitado(@Body() dto: PreviewMenuInvitadoDto) {
+    return this.menusService.previewMenuInvitado(dto);
+  }
+
+  @Post('generar')
+  @ApiOperation({
+    summary:
+      'Generar y guardar automáticamente un menú completo con tuppers, Desperdicio Cero y lista de la compra',
+  })
+  generar(@CurrentUser() user: JwtPayload, @Body() dto: GenerateMenuDto) {
+    return this.menusService.generarMenuUsuario(user.sub, dto);
+  }
 
   @Get()
   @ApiOperation({ summary: 'Listar todos los menús del usuario autenticado' })

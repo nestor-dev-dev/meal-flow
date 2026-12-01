@@ -6,15 +6,30 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type { JwtPayload } from '../../common/interfaces/jwt-payload.interface.js';
-import { Prisma } from '../../generated/prisma/client.js';
+import {
+  FrecuenciaCompra,
+  NivelInteres,
+  Prisma,
+  UtensilioCocina,
+} from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { calcularObjetivosDiarios } from '../algorithm/engine/biometrics.engine.js';
+import {
+  HorarioSemanal,
+  planificarMenuEnMemoria,
+} from '../algorithm/engine/menu-planner.engine.js';
 import {
   construirListaCompra,
   formatearCantidadCompra,
   ListaCompraGenerada,
 } from '../algorithm/engine/shopping-list.engine.js';
+import { PoolBuilderService } from '../algorithm/pool-builder.service.js';
 import { CreateCasillaDto } from './dto/create-casilla.dto.js';
 import { CreateMenuDto } from './dto/create-menu.dto.js';
+import {
+  GenerateMenuDto,
+  PreviewMenuInvitadoDto,
+} from './dto/generate-menu.dto.js';
 import { UpdateCasillaDto } from './dto/update-casilla.dto.js';
 import { UpdateListaCompraItemDto } from './dto/update-lista-compra-item.dto.js';
 import { UpdateMenuDto } from './dto/update-menu.dto.js';
@@ -35,9 +50,20 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
+const UTENSILIOS_DEFAULT: UtensilioCocina[] = [
+  UtensilioCocina.SARTEN,
+  UtensilioCocina.OLLA,
+  UtensilioCocina.OLLA_EXPRES,
+  UtensilioCocina.HORNO,
+  UtensilioCocina.MICROONDAS,
+];
+
 @Injectable()
 export class MenusService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly poolBuilder: PoolBuilderService,
+  ) {}
 
   private async getMenuOrThrow(menuId: number, user: JwtPayload) {
     const menu = await this.prisma.menu.findUnique({
@@ -53,6 +79,266 @@ export class MenusService {
     }
 
     return menu;
+  }
+
+  // ============================================================================
+  // GENERACIÓN AUTOMÁTICA DE MENÚS (ALGORITMOS 1 + 2 + 3 + 5)
+  // ============================================================================
+
+  async previewMenuInvitado(dto: PreviewMenuInvitadoDto) {
+    const fechaInicio = dto.fechaInicio
+      ? toDateOnly(dto.fechaInicio)
+      : toDateOnly(new Date());
+
+    const objetivos = calcularObjetivosDiarios({
+      peso: dto.peso,
+      altura: dto.altura,
+      fechaNacimiento: dto.fechaNacimiento,
+      sexo: dto.sexo,
+      nivelActividad: dto.nivelActividad,
+      objetivoCalorico: dto.objetivoCalorico,
+      ritmoVarianzaPeso: dto.ritmoVarianzaPeso,
+      dieta: dto.dieta ?? [],
+    });
+
+    const frecCompra = dto.frecCompra ?? FrecuenciaCompra.SEMANAL;
+    const interesEnAprender = dto.interesEnAprender ?? NivelInteres.MEDIO;
+    const tiempoMaxCocina = dto.tiempoMaxCocina ?? 45;
+    const horarioSemanal = (dto.horarioSemanal as HorarioSemanal) ?? null;
+
+    const pool = await this.poolBuilder.construirPool({
+      userId: null,
+      alergiasIds: dto.alergiasIds ?? [],
+      guardadasIds: [],
+      dieta: dto.dieta ?? [],
+      utensiliosCocina: dto.utensiliosCocina ?? UTENSILIOS_DEFAULT,
+      frecCompra,
+      interesEnAprender,
+      horarioSemanal,
+      tiempoMaxCocina,
+      objetivos,
+    });
+
+    try {
+      const plan = planificarMenuEnMemoria({
+        pool,
+        objetivos,
+        horarioSemanal,
+        tiempoMaxCocina,
+        frecCompra,
+        fechaInicio,
+        interesEnAprender,
+        esInvitado: true,
+      });
+
+      return {
+        modo: 'PREVIEW_INVITADO',
+        objetivos,
+        ...plan,
+      };
+    } catch (error) {
+      throw new BadRequestException(
+        error instanceof Error ? error.message : 'No se pudo generar el menú.',
+      );
+    }
+  }
+
+  async generarMenuUsuario(userId: number, dto: GenerateMenuDto) {
+    const [usuario, alergias, guardadas, algoRecetas, algoIngs] =
+      await Promise.all([
+        this.prisma.usuario.findUnique({
+          where: { id: userId },
+          select: {
+            peso: true,
+            altura: true,
+            fechaNacimiento: true,
+            sexo: true,
+            nivelActividad: true,
+            objetivoCalorico: true,
+            ritmoVarianzaPeso: true,
+            dieta: true,
+            utensiliosCocina: true,
+            frecCompra: true,
+            interesEnAprender: true,
+            tiempoMaxCocina: true,
+            horarioSemanal: true,
+          },
+        }),
+        this.prisma.noPuedeTomar.findMany({
+          where: { userId },
+          select: { ingredienteId: true },
+        }),
+        this.prisma.leGusta.findMany({
+          where: { userId },
+          select: { recetaId: true },
+        }),
+        this.prisma.algoritmoReceta.findMany({
+          where: { userId },
+          select: { recetaId: true, puntuacion: true },
+        }),
+        this.prisma.algoritmoIngrediente.findMany({
+          where: { userId },
+          select: { ingredienteId: true, puntuacion: true },
+        }),
+      ]);
+
+    if (!usuario) {
+      throw new NotFoundException('Usuario no encontrado.');
+    }
+
+    const fechaInicio = dto.fechaInicio
+      ? toDateOnly(dto.fechaInicio)
+      : toDateOnly(new Date());
+
+    const objetivos = calcularObjetivosDiarios({
+      peso: usuario.peso !== null ? Number(usuario.peso) : null,
+      altura: usuario.altura,
+      fechaNacimiento: usuario.fechaNacimiento,
+      sexo: usuario.sexo,
+      nivelActividad: usuario.nivelActividad,
+      objetivoCalorico: usuario.objetivoCalorico,
+      ritmoVarianzaPeso:
+        usuario.ritmoVarianzaPeso !== null
+          ? Number(usuario.ritmoVarianzaPeso)
+          : null,
+      dieta: usuario.dieta,
+    });
+
+    const horarioSemanal =
+      (usuario.horarioSemanal as unknown as HorarioSemanal | null) ?? null;
+
+    const pool = await this.poolBuilder.construirPool({
+      userId,
+      alergiasIds: alergias.map((a) => a.ingredienteId),
+      guardadasIds: guardadas.map((g) => g.recetaId),
+      dieta: usuario.dieta,
+      utensiliosCocina: usuario.utensiliosCocina,
+      frecCompra: usuario.frecCompra,
+      interesEnAprender: usuario.interesEnAprender,
+      horarioSemanal,
+      tiempoMaxCocina: usuario.tiempoMaxCocina,
+      objetivos,
+    });
+
+    let plan;
+    try {
+      plan = planificarMenuEnMemoria({
+        pool,
+        objetivos,
+        horarioSemanal,
+        tiempoMaxCocina: usuario.tiempoMaxCocina,
+        frecCompra: usuario.frecCompra,
+        fechaInicio,
+        interesEnAprender: usuario.interesEnAprender,
+        esInvitado: false,
+        afinidadesReceta: new Map(
+          algoRecetas.map((r) => [r.recetaId, r.puntuacion]),
+        ),
+        afinidadesIngrediente: new Map(
+          algoIngs.map((i) => [i.ingredienteId, i.puntuacion]),
+        ),
+      });
+    } catch (error) {
+      throw new BadRequestException(
+        error instanceof Error ? error.message : 'No se pudo generar el menú.',
+      );
+    }
+
+    const fechaIniDate = toDateOnly(plan.fechaIni);
+    const fechaFinDate = toDateOnly(plan.fechaFin);
+
+    const existente = await this.prisma.menu.findUnique({
+      where: { userId_fechaIni: { userId, fechaIni: fechaIniDate } },
+      select: { id: true },
+    });
+
+    if (existente) {
+      throw new ConflictException(
+        `Ya tienes un menú que empieza el ${plan.fechaIni} (ID ${existente.id}).`,
+      );
+    }
+
+    const menuCreado = await this.prisma.$transaction(async (tx) => {
+      const menu = await tx.menu.create({
+        data: {
+          userId,
+          fechaIni: fechaIniDate,
+          fechaFin: fechaFinDate,
+          listaCompra: plan.listaCompra as unknown as Prisma.InputJsonValue,
+        },
+      });
+
+      const idPorTempId = new Map<string, number>();
+
+      // 1º Insertar casillas que NO son tuppers
+      for (const c of plan.casillas.filter((x) => x.origenTempId === null)) {
+        const creada = await tx.casillaMenu.create({
+          data: {
+            menuId: menu.id,
+            fecha: toDateOnly(c.fecha),
+            tipoComida: c.tipoComida,
+            tipoPlato: c.tipoPlato,
+            numPers: c.numPers,
+            puedeCocinar: c.puedeCocinar,
+            racionesCocinar: c.racionesCocinar,
+            casillaOrigenId: null,
+            recetaId: c.recetaId,
+          },
+          select: { id: true },
+        });
+        idPorTempId.set(c.tempId, creada.id);
+      }
+
+      // 2º Insertar casillas tupper enlazadas a su casillaOrigenId real
+      for (const c of plan.casillas.filter((x) => x.origenTempId !== null)) {
+        const origenId = idPorTempId.get(c.origenTempId!) ?? null;
+        await tx.casillaMenu.create({
+          data: {
+            menuId: menu.id,
+            fecha: toDateOnly(c.fecha),
+            tipoComida: c.tipoComida,
+            tipoPlato: c.tipoPlato,
+            numPers: c.numPers,
+            puedeCocinar: c.puedeCocinar,
+            racionesCocinar: 0,
+            casillaOrigenId: origenId,
+            recetaId: c.recetaId,
+          },
+        });
+      }
+
+      return tx.menu.findUnique({
+        where: { id: menu.id },
+        include: {
+          casillas: {
+            orderBy: [
+              { fecha: 'asc' },
+              { tipoComida: 'asc' },
+              { tipoPlato: 'asc' },
+            ],
+            include: {
+              receta: {
+                select: {
+                  id: true,
+                  nombre: true,
+                  foto: true,
+                  calorias: true,
+                  tiempoMedio: true,
+                  raciones: true,
+                },
+              },
+            },
+          },
+        },
+      });
+    });
+
+    return {
+      menu: menuCreado,
+      errorGlobal: plan.errorGlobal,
+      avisos: plan.avisos,
+      objetivos,
+    };
   }
 
   // ============================================================================
