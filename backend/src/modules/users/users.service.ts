@@ -7,6 +7,7 @@ import {
 import { Prisma } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { UpdateProfileDto } from './dto/update-profile.dto.js';
+import { AddAlergiasGrupoDto } from './dto/add-alergias-grupo.dto.js';
 
 const USER_PROFILE_SELECT = {
   id: true,
@@ -231,5 +232,72 @@ export class UsersService {
     ]);
 
     return { mensaje: 'Has dejado de seguir a este usuario.' };
+  }
+
+  async addAlergiasPorGrupo(userId: number, dto: AddAlergiasGrupoDto) {
+    const categoryIds = dto.categoryIds ?? [];
+    const subcategoryIds = dto.subcategoryIds ?? [];
+
+    if (categoryIds.length === 0 && subcategoryIds.length === 0) {
+      throw new BadRequestException(
+        'Debes indicar al menos una categoría o subcategoría para bloquear.',
+      );
+    }
+
+    const targetSubIds = new Set<number>(subcategoryIds);
+
+    if (categoryIds.length > 0) {
+      const subs = await this.prisma.subCategoria.findMany({
+        where: { categoryId: { in: categoryIds } },
+        select: { id: true },
+      });
+      for (const s of subs) {
+        targetSubIds.add(s.id);
+      }
+    }
+
+    const subIdsArray = Array.from(targetSubIds);
+    if (subIdsArray.length === 0) {
+      throw new NotFoundException(
+        'No se encontraron subcategorías válidas para los IDs indicados.',
+      );
+    }
+
+    // Búsqueda de doble vía (Seguridad Clínica: primaria + trazas secundarias)
+    const ingredientes = await this.prisma.ingrediente.findMany({
+      where: {
+        OR: [
+          { subcategoryId: { in: subIdsArray } },
+          {
+            subcategoriasSecundarias: {
+              some: { subcategoryId: { in: subIdsArray } },
+            },
+          },
+        ],
+      },
+      select: { id: true, name: true },
+    });
+
+    if (ingredientes.length === 0) {
+      return {
+        totalCoincidencias: 0,
+        totalBloqueadosNuevos: 0,
+        ingredientes: [],
+      };
+    }
+
+    const res = await this.prisma.noPuedeTomar.createMany({
+      data: ingredientes.map((ing) => ({
+        userId,
+        ingredienteId: ing.id,
+      })),
+      skipDuplicates: true,
+    });
+
+    return {
+      totalCoincidencias: ingredientes.length,
+      totalBloqueadosNuevos: res.count,
+      ingredientes,
+    };
   }
 }

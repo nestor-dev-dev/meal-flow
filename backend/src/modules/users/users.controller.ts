@@ -14,6 +14,7 @@ import { OptionalAuth } from '../../common/decorators/optional-auth.decorator.js
 import type { JwtPayload } from '../../common/interfaces/jwt-payload.interface.js';
 import { UpdateProfileDto } from './dto/update-profile.dto.js';
 import { UsersService } from './users.service.js';
+import { AddAlergiasGrupoDto } from './dto/add-alergias-grupo.dto.js';
 
 @ApiTags('Users')
 @Controller('users')
@@ -28,6 +29,18 @@ export class UsersController {
     @Body() dto: UpdateProfileDto,
   ) {
     return this.usersService.updateMe(user.sub, dto);
+  }
+  
+  @Post('me/alergias/grupo')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Bloquear alergias por categoría o subcategoría (primaria + trazas secundarias)',
+  })
+  addAlergiasPorGrupo(
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: AddAlergiasGrupoDto,
+  ) {
+    return this.usersService.addAlergiasPorGrupo(user.sub, dto);
   }
 
   @Get('me/alergias')

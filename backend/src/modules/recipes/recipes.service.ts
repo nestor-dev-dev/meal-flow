@@ -15,6 +15,8 @@ import {
 import { SearchRecipesDto } from './dto/search-recipes.dto.js';
 import { UpdateRecipeDto } from './dto/update-recipe.dto.js';
 import { UpsertResenaDto } from './dto/upsert-resena.dto.js';
+import { procesarVotoTiempo } from '../algorithm/engine/time-interpolation.engine.js';
+import { VoteTimeDto } from './dto/vote-time.dto.js';
 
 const NUTRISCORE_POINTS: Record<string, number> = {
   A: 100,
@@ -580,6 +582,105 @@ export class RecipesService {
       return {
         mensaje: 'Reseña eliminada correctamente.',
         notaMedia,
+      };
+    });
+  }
+
+  // ============================================================================
+  // VOTACIÓN ANTI-TROLLS DE TIEMPO REAL (ALGORITMO 7)
+  // ============================================================================
+
+  async votarTiempo(recetaId: number, userId: number, dto: VoteTimeDto) {
+    const receta = await this.prisma.receta.findFirst({
+      where: { id: recetaId, fechaBaja: null },
+      select: {
+        id: true,
+        raciones: true,
+        sumaTiempos: true,
+        numVotosTiempo: true,
+        tiempoMedio: true,
+        sumaTiemposDobles: true,
+        numVotosTiempoDoble: true,
+        tiempoDobleMedio: true,
+      },
+    });
+
+    if (!receta) {
+      throw new NotFoundException(`Receta con ID ${recetaId} no encontrada.`);
+    }
+
+    const registroAlgo = await this.prisma.algoritmoReceta.findUnique({
+      where: { userId_recetaId: { userId, recetaId } },
+      select: { esVotadoTiempo: true },
+    });
+
+    if (registroAlgo?.esVotadoTiempo) {
+      throw new ConflictException('Ya votaste el tiempo de esta receta.');
+    }
+
+    const resultado = procesarVotoTiempo(
+      {
+        raciones: receta.raciones,
+        tiempoMedio: receta.tiempoMedio,
+        tiempoDobleMedio: receta.tiempoDobleMedio,
+      },
+      dto.racionesCocinadas,
+      dto.minutosReales,
+    );
+
+    return this.prisma.$transaction(async (tx) => {
+      let nuevoTiempoMedio = receta.tiempoMedio;
+      let nuevoTiempoDobleMedio = receta.tiempoDobleMedio;
+
+      if (resultado.tramo === 'SIMPLE') {
+        const nuevaSuma = receta.sumaTiempos + resultado.tiempoAceptado;
+        const nuevosVotos = receta.numVotosTiempo + 1;
+        if (nuevosVotos >= 3 || receta.numVotosTiempo === 0) {
+          nuevoTiempoMedio = Math.round(nuevaSuma / nuevosVotos);
+        }
+
+        await tx.receta.update({
+          where: { id: recetaId },
+          data: {
+            sumaTiempos: nuevaSuma,
+            numVotosTiempo: nuevosVotos,
+            tiempoMedio: nuevoTiempoMedio,
+          },
+        });
+      } else {
+        const nuevaSuma = receta.sumaTiemposDobles + resultado.tiempoAceptado;
+        const nuevosVotos = receta.numVotosTiempoDoble + 1;
+        if (nuevosVotos >= 3 || receta.numVotosTiempoDoble === 0) {
+          nuevoTiempoDobleMedio = Math.round(nuevaSuma / nuevosVotos);
+        }
+
+        await tx.receta.update({
+          where: { id: recetaId },
+          data: {
+            sumaTiemposDobles: nuevaSuma,
+            numVotosTiempoDoble: nuevosVotos,
+            tiempoDobleMedio: nuevoTiempoDobleMedio,
+          },
+        });
+      }
+
+      await tx.algoritmoReceta.upsert({
+        where: { userId_recetaId: { userId, recetaId } },
+        create: {
+          userId,
+          recetaId,
+          puntuacion: 60,
+          esVotadoTiempo: true,
+        },
+        update: {
+          esVotadoTiempo: true,
+        },
+      });
+
+      return {
+        ...resultado,
+        tiempoMedio: nuevoTiempoMedio,
+        tiempoDobleMedio: nuevoTiempoDobleMedio,
       };
     });
   }

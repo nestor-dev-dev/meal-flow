@@ -19,6 +19,7 @@ import { SearchRecipesDto } from './dto/search-recipes.dto.js';
 import { UpdateRecipeDto } from './dto/update-recipe.dto.js';
 import { UpsertResenaDto } from './dto/upsert-resena.dto.js';
 import { RecipesService } from './recipes.service.js';
+import { VoteTimeDto } from './dto/vote-time.dto.js';
 
 @ApiTags('Recipes')
 @Controller('recipes')
@@ -171,5 +172,23 @@ export class RecipesController {
     @CurrentUser() user: JwtPayload,
   ) {
     return this.recipesService.removeResena(id, user.sub);
+  }
+
+  @Post(':id/votar-tiempo')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Votar tiempo real de cocinado (1 voto por usuario, con filtro anti-trolls)',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'ID de la receta',
+    schema: { type: 'integer', default: 2 },
+  })
+  votarTiempo(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: VoteTimeDto,
+  ) {
+    return this.recipesService.votarTiempo(id, user.sub, dto);
   }
 }
