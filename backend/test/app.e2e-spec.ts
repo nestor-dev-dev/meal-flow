@@ -258,6 +258,7 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus, Algorithm)', 
       expect(me.body.id).toBe(userId);
       expect(me.body.esAdmin).toBe(false);
       expect(me.body.contrasenaHash).toBeUndefined();
+      expect(me.body.googleId).toBeUndefined();
     });
   });
 
@@ -265,7 +266,19 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus, Algorithm)', 
   // 2. USERS (PERFIL, ALERGIAS Y SEGUIDORES)
   // ==========================================================================
   describe('2. Users', () => {
-    it('actualiza el perfil biométrico con PATCH /users/me', async () => {
+    it('actualiza el perfil biométrico y rechaza dietas contradictorias o horarioSemanal malformado (400)', async () => {
+      await request(app.getHttpServer())
+        .patch('/users/me')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ dieta: ['KETO', 'BAJA_EN_GRASA'] })
+        .expect(400);
+
+      await request(app.getHttpServer())
+        .patch('/users/me')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ horarioSemanal: { diaInventado: { puedeCocinar: true } } })
+        .expect(400);
+
       const res = await request(app.getHttpServer())
         .patch('/users/me')
         .set('Authorization', `Bearer ${userToken}`)
@@ -656,7 +669,7 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus, Algorithm)', 
       let casillaCocinaId = 0;
       let casillaTupperId = 0;
 
-      it('valida fechas (400), crea menú y aplica permisos dueño/tercero/admin', async () => {
+      it('valida fechas (400), bloquea solapamientos (409) y aplica permisos dueño/tercero/admin', async () => {
         await request(app.getHttpServer())
           .post('/menus')
           .set('Authorization', `Bearer ${userToken}`)
@@ -672,10 +685,11 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus, Algorithm)', 
         menuId = menu.body.id;
         createdMenuIds.push(menuId);
 
+        // Solapamiento parcial (martes a domingo) -> 409
         await request(app.getHttpServer())
           .post('/menus')
           .set('Authorization', `Bearer ${userToken}`)
-          .send({ fechaIni: lunesIso, fechaFin: domingoIso })
+          .send({ fechaIni: martesIso, fechaFin: domingoIso })
           .expect(409);
 
         await request(app.getHttpServer())
@@ -837,7 +851,7 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus, Algorithm)', 
         await prisma.noPuedeTomar.deleteMany({ where: { userId } });
       });
 
-      it('registra votación anti-trolls de tiempo y bloquea doble voto con 409 (Algoritmo 7)', async () => {
+      it('registra votación anti-trolls de tiempo, dispara COCINADA y bloquea doble voto con 409 (Algoritmo 7)', async () => {
         const voto1 = await request(app.getHttpServer())
           .post(`/recipes/${activeRecipeId}/votar-tiempo`)
           .set('Authorization', `Bearer ${userToken}`)
@@ -875,19 +889,19 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus, Algorithm)', 
         segundaRecetaId = r2.body.id;
         createdRecipeIds.push(segundaRecetaId);
 
-        // En el Bloque 4 el usuario ya guardó (+8) y valoró con 5★ (+20) activeRecipeId -> 88
+        // Traza real de activeRecipeId: base 60 -> guardar (+8=68) -> reseña 5★ (+20=88) -> votarTiempo/COCINADA (+4=92)
         const afinidadPrevia = await prisma.algoritmoReceta.findUnique({
           where: { userId_recetaId: { userId, recetaId: activeRecipeId } },
           select: { puntuacion: true },
         });
-        expect(afinidadPrevia?.puntuacion).toBe(88);
+        expect(afinidadPrevia?.puntuacion).toBe(92);
 
         const dislike = await request(app.getHttpServer())
           .post(`/recipes/${activeRecipeId}/dislike`)
           .set('Authorization', `Bearer ${userToken}`)
           .expect(201);
 
-        expect(dislike.body.nuevaAfinidadReceta).toBe(63);
+        expect(dislike.body.nuevaAfinidadReceta).toBe(67);
 
         const feed = await request(app.getHttpServer())
           .get('/recipes/feed?page=1&limit=30&seed=999111')
@@ -983,11 +997,11 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus, Algorithm)', 
         expect(casillaMartesTupper).toBeDefined();
         expect(casillaMartesTupper.casillaOrigenId).toBe(casillaLunes.id);
 
-        // Marcar despensa en un ingrediente antes del reroll para verificar merge de listaCompra
+        // Marcar despensa + gramosExtra antes del reroll para verificar merge completo de listaCompra
         await request(app.getHttpServer())
           .patch(`/menus/${menuGeneradoId}/lista-compra/items/2297`)
           .set('Authorization', `Bearer ${userToken}`)
-          .send({ gramosEnCasa: 50 })
+          .send({ gramosEnCasa: 50, gramosExtra: 100 })
           .expect(200);
 
         // 3) Reroll sobre el tupper del martes -> redirige al lunes, actualiza cascada y penaliza receta vieja (-10)
@@ -1015,7 +1029,7 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus, Algorithm)', 
         expect(reroll.body.tuppersActualizados).toBe(1);
         expect(reroll.body.recetaNueva.id).not.toBe(recetaAntesReroll);
 
-        // Verificar persistencia real en BD (origen + tupper + penalización exacta -10 + merge despensa)
+        // Verificar persistencia real en BD (origen + tupper + penalización exacta -10 + merge despensa/extra)
         const [origenDb, tupperDb, afinidadVieja] = await Promise.all([
           prisma.casillaMenu.findUnique({ where: { id: casillaLunes.id } }),
           prisma.casillaMenu.findUnique({
@@ -1038,6 +1052,7 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus, Algorithm)', 
         );
         if (polloMerge) {
           expect(polloMerge.gramosEnCasa).toBe(50);
+          expect(polloMerge.gramosExtra).toBe(100);
         }
 
         // 4A) Alta puntual ("+") el miércoles (día NO cocinable) -> ASIGNADA_COMO_TUPPER del lunes

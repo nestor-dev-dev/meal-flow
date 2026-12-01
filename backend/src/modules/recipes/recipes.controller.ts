@@ -27,9 +27,8 @@ import { RecipesService } from './recipes.service.js';
 export class RecipesController {
   constructor(private readonly recipesService: RecipesService) {}
 
-  @OptionalAuth()
+  @Public()
   @Get()
-  @ApiBearerAuth()
   @ApiOperation({ summary: 'Buscar recetas activas con filtros y paginación' })
   search(@Query() query: SearchRecipesDto) {
     return this.recipesService.search(query);
@@ -220,7 +219,7 @@ export class RecipesController {
   @ApiBearerAuth()
   @ApiOperation({
     summary:
-      'Votar tiempo real de cocinado (1 voto por usuario, con filtro anti-trolls)',
+      'Votar tiempo real de cocinado (1 voto por usuario, filtro anti-trolls + afinidad COCINADA)',
   })
   @ApiParam({
     name: 'id',

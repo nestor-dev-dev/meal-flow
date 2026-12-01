@@ -5,16 +5,32 @@ import {
   ObjetivoCalorico,
   Sexo,
 } from '../../../generated/prisma/client.js';
-import { calcularObjetivosDiarios } from './biometrics.engine.js';
+import {
+  calcularObjetivosDiarios,
+  validarDietasCompatibles,
+} from './biometrics.engine.js';
 
 describe('biometrics.engine (Algoritmo 1)', () => {
   const HOY = new Date('2026-11-30T00:00:00.000Z');
 
-  it('devuelve perfil estándar de 2000 kcal si faltan datos biométricos', () => {
+  it('devuelve perfil estándar de 2000 kcal si faltan datos biométricos o la fecha es inválida', () => {
     const res = calcularObjetivosDiarios({ dieta: [] }, HOY);
     expect(res.esPerfilEstandar).toBe(true);
     expect(res.kcalObjetivo).toBe(2000);
     expect(res.rangos.fibraG.min).toBe(25);
+    expect(res.rangos.grasasSaturadasG.max).toBe(22);
+
+    const resFechaInvalida = calcularObjetivosDiarios(
+      {
+        peso: 80,
+        altura: 180,
+        sexo: Sexo.HOMBRE,
+        fechaNacimiento: 'fecha-invalida',
+      },
+      HOY,
+    );
+    expect(resFechaInvalida.esPerfilEstandar).toBe(true);
+    expect(resFechaInvalida.kcalObjetivo).toBe(2000);
   });
 
   it('calcula Mifflin-St Jeor + TDEE + déficit saludable con suelo de 1200 kcal', () => {
@@ -54,17 +70,37 @@ describe('biometrics.engine (Algoritmo 1)', () => {
     expect(res.rangos.hierroMg.min).toBe(18);
   });
 
-  it('aplica modificadores de dieta (KETO, BAJA_EN_SODIO, VEGANA)', () => {
-    const res = calcularObjetivosDiarios(
+  it('aplica modificadores de dieta (KETO, BAJA_EN_GRASA, BAJA_EN_SODIO, VEGANA)', () => {
+    const resKeto = calcularObjetivosDiarios(
       {
         dieta: [Dieta.KETO, Dieta.BAJA_EN_SODIO, Dieta.VEGANA],
       },
       HOY,
     );
 
-    expect(res.rangos.carbohidratosG.max).toBe(50);
-    expect(res.rangos.carbohidratosG.pesoPenalizacion).toBe(3.0);
-    expect(res.rangos.sodioMg.max).toBe(1500);
-    expect(res.dietasEstrictas).toEqual([Dieta.VEGANA]);
+    expect(resKeto.rangos.carbohidratosG.max).toBe(50);
+    expect(resKeto.rangos.carbohidratosG.pesoPenalizacion).toBe(3.0);
+    expect(resKeto.rangos.grasasSaturadasG.max).toBe(33);
+    expect(resKeto.rangos.sodioMg.max).toBe(1500);
+    expect(resKeto.dietasEstrictas).toEqual([Dieta.VEGANA]);
+
+    const resBajaGrasa = calcularObjetivosDiarios(
+      { dieta: [Dieta.BAJA_EN_GRASA] },
+      HOY,
+    );
+    expect(resBajaGrasa.rangos.grasasSaturadasG.max).toBe(13);
+    expect(resBajaGrasa.rangos.grasasSaturadasG.pesoPenalizacion).toBe(2.5);
+  });
+
+  it('detecta combinaciones de dietas contradictorias con validarDietasCompatibles', () => {
+    expect(
+      validarDietasCompatibles([Dieta.KETO, Dieta.BAJA_EN_GRASA]),
+    ).toMatch(/incompatibles/i);
+    expect(
+      validarDietasCompatibles([Dieta.OMNIVORA, Dieta.VEGANA]),
+    ).toMatch(/incompatible/i);
+    expect(
+      validarDietasCompatibles([Dieta.VEGETARIANA, Dieta.ALTA_PROTEINA]),
+    ).toBeNull();
   });
 });

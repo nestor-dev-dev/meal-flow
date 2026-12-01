@@ -60,3 +60,6 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 # Variables de entorno y cliente autogenerado de Prisma
 /src/generated/prisma
+
+# Archivo local de auditoría del backend
+backend_audit.txt

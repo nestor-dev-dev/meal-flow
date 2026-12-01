@@ -56,12 +56,14 @@ describe('MenusService', () => {
     recetaIngrediente: { findMany: ReturnType<typeof vi.fn> };
     menu: {
       findMany: ReturnType<typeof vi.fn>;
+      findFirst: ReturnType<typeof vi.fn>;
       findUnique: ReturnType<typeof vi.fn>;
       create: ReturnType<typeof vi.fn>;
       update: ReturnType<typeof vi.fn>;
       delete: ReturnType<typeof vi.fn>;
     };
     casillaMenu: {
+      count: ReturnType<typeof vi.fn>;
       findUnique: ReturnType<typeof vi.fn>;
       findFirst: ReturnType<typeof vi.fn>;
       findMany: ReturnType<typeof vi.fn>;
@@ -97,12 +99,14 @@ describe('MenusService', () => {
       recetaIngrediente: { findMany: vi.fn().mockResolvedValue([]) },
       menu: {
         findMany: vi.fn(),
+        findFirst: vi.fn().mockResolvedValue(null),
         findUnique: vi.fn(),
         create: vi.fn(),
         update: vi.fn(),
         delete: vi.fn(),
       },
       casillaMenu: {
+        count: vi.fn().mockResolvedValue(0),
         findUnique: vi.fn(),
         findFirst: vi.fn(),
         findMany: vi.fn(),
@@ -134,11 +138,27 @@ describe('MenusService', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
-    it('create lanza 409 si ya existe un menú con la misma fechaIni', async () => {
-      prisma.menu.findUnique.mockResolvedValue({ id: 1 });
+    it('create lanza 409 si ya existe un menú solapado en fechas', async () => {
+      prisma.menu.findFirst.mockResolvedValue({
+        id: 1,
+        fechaIni: new Date('2026-12-07T00:00:00.000Z'),
+        fechaFin: new Date('2026-12-13T00:00:00.000Z'),
+      });
       await expect(
-        service.create(2, { fechaIni: '2026-12-07', fechaFin: '2026-12-13' }),
+        service.create(2, { fechaIni: '2026-12-09', fechaFin: '2026-12-15' }),
       ).rejects.toThrow(ConflictException);
+    });
+
+    it('update lanza 400 si acortar las fechas deja casillas fuera de rango', async () => {
+      prisma.menu.findUnique.mockResolvedValue(BASE_MENU);
+      prisma.menu.findFirst.mockResolvedValue(null);
+      prisma.casillaMenu.count.mockResolvedValue(2);
+
+      await expect(
+        service.update(1, OWNER, {
+          fechaFin: addDaysUtc(NEXT_MONDAY, 2).toISOString().slice(0, 10),
+        }),
+      ).rejects.toThrow(BadRequestException);
     });
 
     it('findOne lanza 403 si otro usuario no admin intenta ver el menú', async () => {
@@ -254,21 +274,56 @@ describe('MenusService', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
-    it('updateCasilla bloquea asignarse a sí misma como casillaOrigenId', async () => {
+    it('updateCasilla bloquea asignarse a sí misma o convertir en tupper una casilla que ya tiene tuppers', async () => {
       prisma.menu.findUnique.mockResolvedValue(BASE_MENU);
-      prisma.casillaMenu.findFirst.mockResolvedValue({
+      prisma.casillaMenu.findFirst.mockResolvedValueOnce({
         id: 1,
         menuId: 1,
         fecha: NEXT_MONDAY,
+        tuppersDerivados: [],
       });
 
       await expect(
         service.updateCasilla(1, 1, OWNER, { casillaOrigenId: 1 }),
       ).rejects.toThrow(BadRequestException);
+
+      prisma.casillaMenu.findFirst.mockResolvedValueOnce({
+        id: 1,
+        menuId: 1,
+        fecha: NEXT_MONDAY,
+        tuppersDerivados: [{ id: 2 }],
+      });
+
+      await expect(
+        service.updateCasilla(1, 1, OWNER, { casillaOrigenId: 3 }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('removeCasilla independiza tuppers derivados si se borra la casilla origen', async () => {
+      prisma.menu.findUnique.mockResolvedValue(BASE_MENU);
+      prisma.casillaMenu.findFirst.mockResolvedValue({
+        id: 1,
+        casillaOrigenId: null,
+        numPers: 1,
+        tuppersDerivados: [{ id: 2, numPers: 2 }],
+      });
+      prisma.$transaction.mockImplementation(async (cb) => cb(prisma));
+      prisma.casillaMenu.update.mockResolvedValue({});
+      prisma.casillaMenu.delete.mockResolvedValue({});
+
+      await service.removeCasilla(1, 1, OWNER);
+
+      expect(prisma.casillaMenu.update).toHaveBeenCalledWith({
+        where: { id: 2 },
+        data: { casillaOrigenId: null, racionesCocinar: 2 },
+      });
+      expect(prisma.casillaMenu.delete).toHaveBeenCalledWith({
+        where: { id: 1 },
+      });
     });
   });
 
-  describe('generarListaCompra (Algoritmo 5)', () => {
+  describe('generarListaCompra y updateItemListaCompra (Algoritmo 5)', () => {
     it('escala cantidades, calcula textoMostrado y fechaPrimerCocinado y ordena por categoría', async () => {
       prisma.menu.findUnique.mockResolvedValue(BASE_MENU);
       prisma.casillaMenu.findMany.mockResolvedValue([
@@ -355,12 +410,48 @@ describe('MenusService', () => {
         nombre: 'Pollo',
         gramos: 600,
         gramosNecesarios: 600,
+        gramosExtra: 0,
         gramosEnCasa: 0,
         textoMostrado: '600 g',
         fechaPrimerCocinado: '2026-12-07',
         comprado: false,
       });
       expect(prisma.menu.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('updateItemListaCompra guarda gramosExtra de forma idempotente sin alterar gramosNecesarios', async () => {
+      prisma.menu.findUnique.mockResolvedValue({
+        ...BASE_MENU,
+        listaCompra: {
+          generadaEn: '2026-12-01T00:00:00.000Z',
+          totalIngredientes: 1,
+          items: [
+            {
+              ingredienteId: 2297,
+              nombre: 'Pollo',
+              categoria: 'Carnes',
+              subcategoria: 'Aves',
+              gramosNecesarios: 300,
+              gramosExtra: 0,
+              gramosEnCasa: 50,
+              gramos: 250,
+              textoMostrado: '250 g',
+              unidadSugerida: null,
+              fechaPrimerCocinado: '2026-12-07',
+              comprado: false,
+            },
+          ],
+        },
+      });
+      prisma.menu.update.mockResolvedValue({});
+
+      const actualizado = await service.updateItemListaCompra(1, 2297, OWNER, {
+        gramosExtra: 100,
+      });
+
+      expect(actualizado.gramosNecesarios).toBe(300);
+      expect(actualizado.gramosExtra).toBe(100);
+      expect(actualizado.gramos).toBe(350); // 300 + 100 - 50
     });
   });
 
@@ -392,6 +483,7 @@ describe('MenusService', () => {
           proteinas: '40',
           carbohidratos: '30',
           grasas: '20',
+          grasasSaturadas: '4',
           azucares: '2',
           fibra: '5',
           sodio: '300',
@@ -473,6 +565,7 @@ describe('MenusService', () => {
           proteinas: '22',
           carbohidratos: '2',
           grasas: '26',
+          grasasSaturadas: '6',
           azucares: '1',
           fibra: '0',
           sodio: '250',

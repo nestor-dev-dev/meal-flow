@@ -5,7 +5,7 @@ import {
 } from './shopping-list.engine.js';
 
 describe('shopping-list.engine (Algoritmo 5)', () => {
-  it('auto-escala sólidos (mg / g / kg) y líquidos (ml / L) + redondea unidades hacia arriba', () => {
+  it('auto-escala sólidos (mg / g / kg) y líquidos (ml / L) + redondea unidades con o sin prefijo numérico', () => {
     expect(formatearCantidadCompra(0.5).textoMostrado).toBe('500 mg');
     expect(formatearCantidadCompra(450).textoMostrado).toBe('450 g');
     expect(formatearCantidadCompra(1250).textoMostrado).toBe('1.25 kg');
@@ -25,9 +25,19 @@ describe('shopping-list.engine (Algoritmo 5)', () => {
       nombre: 'Unidad talla M',
       cantidad: 6,
     });
+
+    // Contable con prefijo numérico creado por admin ("1 unidad mediana")
+    const tomate = formatearCantidadCompra(265, [
+      { id: 11, nombre: '1 unidad mediana', gramos: 100 },
+    ]);
+    expect(tomate.textoMostrado).toBe('265 g (~3 uds)');
+    expect(tomate.unidadSugerida).toEqual({
+      nombre: '1 unidad mediana',
+      cantidad: 3,
+    });
   });
 
-  it('conserva comprado/gramosEnCasa en merge y solo pide la diferencia si suben los gramos tras reroll', () => {
+  it('conserva comprado, gramosEnCasa y gramosExtra en merge y solo pide la diferencia tras reroll', () => {
     const casillaBase = (gramosPollo: number, fecha: string) => [
       {
         fecha,
@@ -63,8 +73,15 @@ describe('shopping-list.engine (Algoritmo 5)', () => {
     expect(lista2.items[0].comprado).toBe(false);
     expect(lista2.items[0].gramosEnCasa).toBe(300);
     expect(lista2.items[0].gramosNecesarios).toBe(500);
+    expect(lista2.items[0].gramosExtra).toBe(0);
     expect(lista2.items[0].gramos).toBe(200);
     expect(lista2.items[0].textoMostrado).toBe('200 g');
     expect(lista2.items[0].fechaPrimerCocinado).toBe('2026-12-14');
+
+    // Si añade 100 g extra y vuelve a recalcular, gramosExtra persiste sin perderse
+    lista2.items[0].gramosExtra = 100;
+    const lista3 = construirListaCompra(casillaBase(500, '2026-12-14'), lista2);
+    expect(lista3.items[0].gramosExtra).toBe(100);
+    expect(lista3.items[0].gramos).toBe(300); // 500 + 100 extra - 300 en casa
   });
 });

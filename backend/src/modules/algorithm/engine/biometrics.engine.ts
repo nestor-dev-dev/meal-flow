@@ -29,6 +29,7 @@ export interface ObjetivosNutricionalesDiarios {
     proteinasG: RangoNutriente;
     carbohidratosG: RangoNutriente;
     grasasG: RangoNutriente;
+    grasasSaturadasG: RangoNutriente;
     azucaresG: RangoNutriente;
     fibraG: RangoNutriente;
     sodioMg: RangoNutriente;
@@ -49,11 +50,36 @@ function clamp(valor: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, valor));
 }
 
+/**
+ * Valida que las etiquetas de dieta elegidas no sean mutuamente excluyentes.
+ * Devuelve un mensaje de error si hay contradicción, o `null` si son compatibles.
+ */
+export function validarDietasCompatibles(dietas: Dieta[] = []): string | null {
+  const set = new Set(dietas);
+
+  if (set.has(Dieta.KETO) && set.has(Dieta.BAJA_EN_GRASA)) {
+    return 'Las dietas KETO y BAJA_EN_GRASA son incompatibles entre sí.';
+  }
+
+  if (
+    set.has(Dieta.OMNIVORA) &&
+    (set.has(Dieta.VEGANA) || set.has(Dieta.VEGETARIANA))
+  ) {
+    return 'La dieta OMNIVORA es incompatible con VEGANA o VEGETARIANA.';
+  }
+
+  return null;
+}
+
 function calcularEdad(fechaNacimiento: Date | string, hoy = new Date()): number {
   const nac =
     fechaNacimiento instanceof Date
       ? fechaNacimiento
       : new Date(fechaNacimiento);
+
+  if (Number.isNaN(nac.getTime())) {
+    return 30;
+  }
 
   let edad = hoy.getUTCFullYear() - nac.getUTCFullYear();
   const mesDiff = hoy.getUTCMonth() - nac.getUTCMonth();
@@ -70,12 +96,16 @@ export function calcularObjetivosDiarios(
   perfil: PerfilBiometricoInput,
   fechaReferencia = new Date(),
 ): ObjetivosNutricionalesDiarios {
+  const fechaValida =
+    perfil.fechaNacimiento != null &&
+    !Number.isNaN(new Date(perfil.fechaNacimiento).getTime());
+
   const tieneBiometria =
     perfil.peso != null &&
-    perfil.peso > 0 &&
+    Number(perfil.peso) > 0 &&
     perfil.altura != null &&
-    perfil.altura > 0 &&
-    perfil.fechaNacimiento != null &&
+    Number(perfil.altura) > 0 &&
+    fechaValida &&
     perfil.sexo != null;
 
   let kcalObjetivo = 2000;
@@ -131,6 +161,10 @@ export function calcularObjetivosDiarios(
       max: Math.round((kcalObjetivo * 0.35) / 9),
       pesoPenalizacion: 1.0,
     },
+    grasasSaturadasG: {
+      max: Math.round((kcalObjetivo * 0.1) / 9),
+      pesoPenalizacion: 1.0,
+    },
     azucaresG: {
       max: Math.round((kcalObjetivo * 0.1) / 4),
       pesoPenalizacion: 1.0,
@@ -164,12 +198,13 @@ export function calcularObjetivosDiarios(
     rangos.grasasG.min = Math.round((kcalObjetivo * 0.65) / 9);
     rangos.grasasG.max = Math.round((kcalObjetivo * 0.75) / 9);
     rangos.grasasG.pesoPenalizacion = 3.0;
-  }
-
-  if (dietas.has(Dieta.BAJA_EN_GRASA)) {
+    rangos.grasasSaturadasG.max = Math.round((kcalObjetivo * 0.15) / 9);
+  } else if (dietas.has(Dieta.BAJA_EN_GRASA)) {
     rangos.grasasG.min = Math.round((kcalObjetivo * 0.1) / 9);
     rangos.grasasG.max = Math.round((kcalObjetivo * 0.2) / 9);
     rangos.grasasG.pesoPenalizacion = 2.5;
+    rangos.grasasSaturadasG.max = Math.round((kcalObjetivo * 0.06) / 9);
+    rangos.grasasSaturadasG.pesoPenalizacion = 2.5;
   }
 
   if (dietas.has(Dieta.BAJA_EN_AZUCARES)) {

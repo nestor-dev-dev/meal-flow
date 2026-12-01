@@ -77,7 +77,7 @@ describe('IngredientsService', () => {
       ingrediente: {
         count: vi.fn(),
         findMany: vi.fn(),
-        findFirst: vi.fn(),
+        findFirst: vi.fn().mockResolvedValue(null),
         findUnique: vi.fn(),
         create: vi.fn(),
         update: vi.fn(),
@@ -173,6 +173,7 @@ describe('IngredientsService', () => {
     });
 
     it('create elimina duplicados en secondarySubcategoryIds y excluye la subcategoría principal', async () => {
+      prisma.ingrediente.findFirst.mockResolvedValue(null);
       prisma.ingrediente.create.mockResolvedValue({ id: 3000 });
 
       await service.create({
@@ -188,6 +189,18 @@ describe('IngredientsService', () => {
         { subcategoryId: 101 },
         { subcategoryId: 102 },
       ]);
+    });
+
+    it('create lanza 409 si el nombre ya existe (case-insensitive)', async () => {
+      prisma.ingrediente.findFirst.mockResolvedValue({ id: 2660 });
+
+      await expect(
+        service.create({
+          name: 'arroz',
+          nutriscoreAprox: 'A',
+          subcategoryId: 10,
+        }),
+      ).rejects.toThrow(ConflictException);
     });
 
     it('update reemplaza subcategorías secundarias en transacción excluyendo la principal', async () => {
@@ -213,10 +226,41 @@ describe('IngredientsService', () => {
       });
     });
 
+    it('update limpia la nueva subcategoría principal de secundarias si no se envía secondarySubcategoryIds', async () => {
+      prisma.ingrediente.findUnique.mockResolvedValue({
+        id: 3000,
+        subcategoryId: 100,
+      });
+      prisma.$transaction.mockImplementation(async (cb) => cb(prisma));
+      prisma.ingrediente.update.mockResolvedValue({ id: 3000 });
+
+      await service.update(3000, { subcategoryId: 101 });
+
+      expect(
+        prisma.ingredienteSubcategoriaSecundaria.deleteMany,
+      ).toHaveBeenCalledWith({
+        where: { ingredientId: 3000, subcategoryId: 101 },
+      });
+    });
+
     it('findOne y remove lanzan 404 si el ingrediente no existe', async () => {
       prisma.ingrediente.findUnique.mockResolvedValue(null);
       await expect(service.findOne(9999)).rejects.toThrow(NotFoundException);
       await expect(service.remove(9999)).rejects.toThrow(NotFoundException);
+    });
+
+    it('remove lanza 409 si el ingrediente está en uso en recetas, alergias o afinidades', async () => {
+      prisma.ingrediente.findUnique.mockResolvedValue({
+        id: 2297,
+        _count: {
+          recetas: 2,
+          usuariosNoPuedenTomar: 0,
+          algoritmoUsuarios: 0,
+        },
+      });
+
+      await expect(service.remove(2297)).rejects.toThrow(ConflictException);
+      expect(prisma.ingrediente.delete).not.toHaveBeenCalled();
     });
   });
 

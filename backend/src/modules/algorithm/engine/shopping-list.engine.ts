@@ -37,8 +37,9 @@ export interface ItemListaCompra {
   categoria: string;
   subcategoria: string;
   gramosNecesarios: number;
+  gramosExtra: number;
   gramosEnCasa: number;
-  gramos: number; // gramos restantes por comprar = max(0, gramosNecesarios - gramosEnCasa)
+  gramos: number; // gramos restantes por comprar = max(0, gramosNecesarios + gramosExtra - gramosEnCasa)
   textoMostrado: string;
   unidadSugerida: UnidadSugeridaCompra | null;
   fechaPrimerCocinado: string | null;
@@ -53,7 +54,7 @@ export interface ListaCompraGenerada {
 
 const PATRON_LIQUIDO = /mililitro|\(ml\)/i;
 const PATRON_CONTABLE_ENTERO =
-  /^(unidad|pieza|diente|cabeza|lata|bote|paquete|sobre|rebanada|filete|rama|huevo|brick|tarrina|yogur|manzana|pl[aá]tano|tomate|cebolla|patata)/i;
+  /^(?:\d+(?:[.,]\d+)?\s+)?(unidad|pieza|diente|cabeza|lata|bote|paquete|sobre|rebanada|filete|rama|huevo|brick|tarrina|yogur|manzana|pl[aá]tano|tomate|cebolla|patata)/i;
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
@@ -121,7 +122,7 @@ export function formatearCantidadCompra(
 
 /**
  * Construye la lista de la compra inteligente con auto-escalado, fechaPrimerCocinado
- * y merge con la lista previa para conservar `comprado` y `gramosEnCasa`.
+ * y merge con la lista previa para conservar `comprado`, `gramosExtra` y `gramosEnCasa`.
  */
 export function construirListaCompra(
   casillas: CasillaParaCompraInput[],
@@ -196,20 +197,25 @@ export function construirListaCompra(
     )
     .map((acc) => {
       const previo = previosPorId.get(acc.ingredienteId);
+      const gramosExtra = round2(Math.max(0, previo?.gramosExtra ?? 0));
       let gramosEnCasa = previo?.gramosEnCasa ?? 0;
       let comprado = previo?.comprado ?? false;
 
-      // Si el ítem ya estaba comprado pero tras un reroll suben los gramos,
+      // Si el ítem ya estaba comprado pero tras un reroll sube el total requerido,
       // movemos lo ya comprado a gramosEnCasa para pedir solo la diferencia extra
-      const gramosPreviosNecesarios =
-        previo?.gramosNecesarios ?? previo?.gramos ?? 0;
-      if (comprado && acc.gramosNecesarios > gramosPreviosNecesarios) {
-        gramosEnCasa = Math.max(gramosEnCasa, gramosPreviosNecesarios);
+      const totalPrevioRequerido = round2(
+        (previo?.gramosNecesarios ?? previo?.gramos ?? 0) +
+          (previo?.gramosExtra ?? 0),
+      );
+      const totalNuevoRequerido = round2(acc.gramosNecesarios + gramosExtra);
+
+      if (comprado && totalNuevoRequerido > totalPrevioRequerido) {
+        gramosEnCasa = Math.max(gramosEnCasa, totalPrevioRequerido);
         comprado = false;
       }
 
       const gramosRestantes = round2(
-        Math.max(0, acc.gramosNecesarios - gramosEnCasa),
+        Math.max(0, totalNuevoRequerido - gramosEnCasa),
       );
       const { textoMostrado, unidadSugerida } = formatearCantidadCompra(
         gramosRestantes,
@@ -222,6 +228,7 @@ export function construirListaCompra(
         categoria: acc.categoria,
         subcategoria: acc.subcategoria,
         gramosNecesarios: acc.gramosNecesarios,
+        gramosExtra,
         gramosEnCasa: round2(gramosEnCasa),
         gramos: gramosRestantes,
         textoMostrado,

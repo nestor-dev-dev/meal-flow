@@ -41,22 +41,31 @@ export function calcularTiempoInterpolado(
 /**
  * Clasifica el voto (tramo SIMPLE <= 1.5R o DOBLE > 1.5R), normaliza
  * y aplica filtro anti-trolls (clamping [0.3x, 3.0x] frente a la media actual).
+ * Si es el primer voto del tramo DOBLE (T2 == 0) pero existe T1 > 0, ancla
+ * la referencia a T1 * 1.35 para evitar que el primer voto contamine la media.
  */
 export function procesarVotoTiempo(
   receta: RecetaTiempoInput,
   racionesCocinadas: number,
   minutosReales: number,
 ): ResultadoVotoTiempo {
-  const R = receta.raciones;
-  const esDoble = racionesCocinadas > 1.5 * R;
+  const R = Math.max(1, receta.raciones);
+  const racionesSeguras = Math.max(1, racionesCocinadas);
+  const esDoble = racionesSeguras > 1.5 * R;
   const tramo: 'SIMPLE' | 'DOBLE' = esDoble ? 'DOBLE' : 'SIMPLE';
 
   const tNormExacto = esDoble
-    ? minutosReales * ((2 * R) / racionesCocinadas)
-    : minutosReales * (R / racionesCocinadas);
+    ? minutosReales * ((2 * R) / racionesSeguras)
+    : minutosReales * (R / racionesSeguras);
 
   const tiempoNormalizado = Math.max(0, Math.round(tNormExacto));
-  const tRef = esDoble ? receta.tiempoDobleMedio : receta.tiempoMedio;
+  const tRef = esDoble
+    ? receta.tiempoDobleMedio > 0
+      ? receta.tiempoDobleMedio
+      : receta.tiempoMedio > 0
+        ? Math.round(receta.tiempoMedio * 1.35)
+        : 0
+    : receta.tiempoMedio;
 
   if (tRef > 0) {
     const minPermitido = Math.max(1, Math.round(tRef * 0.3));

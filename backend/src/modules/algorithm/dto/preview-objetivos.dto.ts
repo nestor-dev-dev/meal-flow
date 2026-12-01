@@ -19,7 +19,7 @@ import {
 export class PreviewObjetivosDto {
   @ApiPropertyOptional({ example: 80 })
   @IsOptional()
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(25)
   @Max(300)
   peso?: number;
@@ -27,8 +27,8 @@ export class PreviewObjetivosDto {
   @ApiPropertyOptional({ example: 180 })
   @IsOptional()
   @IsInt()
-  @Min(50)
-  @Max(260)
+  @Min(80)
+  @Max(250)
   altura?: number;
 
   @ApiPropertyOptional({ example: '2002-05-15' })
@@ -62,9 +62,9 @@ export class PreviewObjetivosDto {
     description: 'Kg por semana deseados (acotado automáticamente por seguridad)',
   })
   @IsOptional()
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.05)
-  @Max(2.0)
+  @Max(2)
   ritmoVarianzaPeso?: number;
 
   @ApiPropertyOptional({

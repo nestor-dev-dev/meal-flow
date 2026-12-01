@@ -23,6 +23,7 @@ import {
 import {
   calcularObjetivosDiarios,
   ObjetivosNutricionalesDiarios,
+  validarDietasCompatibles,
 } from '../algorithm/engine/biometrics.engine.js';
 import { buildStrictDietExcludeWhere } from '../algorithm/engine/diet-filters.js';
 import {
@@ -100,6 +101,7 @@ function mapNutricion(r: {
   proteinas?: unknown;
   carbohidratos?: unknown;
   grasas?: unknown;
+  grasasSaturadas?: unknown;
   azucares?: unknown;
   fibra?: unknown;
   sodio?: unknown;
@@ -110,6 +112,7 @@ function mapNutricion(r: {
     proteinas: Number(r.proteinas ?? 0),
     carbohidratos: Number(r.carbohidratos ?? 0),
     grasas: Number(r.grasas ?? 0),
+    grasasSaturadas: Number(r.grasasSaturadas ?? 0),
     azucares: Number(r.azucares ?? 0),
     fibra: Number(r.fibra ?? 0),
     sodio: Number(r.sodio ?? 0),
@@ -138,6 +141,32 @@ export class MenusService {
     }
 
     return menu;
+  }
+
+  /**
+   * Comprueba si ya existe un menú del usuario cuyas fechas se solapan con [fechaIni, fechaFin].
+   */
+  private async verificarSinSolapamiento(
+    userId: number,
+    fechaIni: Date,
+    fechaFin: Date,
+    excluirMenuId?: number,
+  ) {
+    const solapado = await this.prisma.menu.findFirst({
+      where: {
+        userId,
+        ...(excluirMenuId !== undefined && { id: { not: excluirMenuId } }),
+        fechaIni: { lte: fechaFin },
+        fechaFin: { gte: fechaIni },
+      },
+      select: { id: true, fechaIni: true, fechaFin: true },
+    });
+
+    if (solapado) {
+      throw new ConflictException(
+        `Ya tienes un menú que se solapa con esas fechas (ID ${solapado.id}: ${toIsoDay(solapado.fechaIni)} a ${toIsoDay(solapado.fechaFin)}).`,
+      );
+    }
   }
 
   /**
@@ -238,6 +267,7 @@ export class MenusService {
     diasConservacionRequeridos: number;
     objetivos: ObjetivosNutricionalesDiarios;
     recetasOtrosPlatosDia: RecetaNutricionInput[];
+    evaluarMinimos: boolean;
     recetaIdExcluir?: number | null;
     recetasSemanaIds: Set<number>;
     frescosSemanaIds: Set<number>;
@@ -265,12 +295,12 @@ export class MenusService {
     const alergiasIds = alergias.map((a) => a.ingredienteId);
     const dietasFiltros = buildStrictDietExcludeWhere(usuario?.dieta ?? []);
 
-    const utensiliosFaltantes =
-      usuario && usuario.utensiliosCocina.length > 0
-        ? Object.values(UtensilioCocina).filter(
-            (u) => !usuario.utensiliosCocina.includes(u),
-          )
-        : [];
+    // Si el usuario tiene utensiliosCocina: [], todos los utensilios faltan (solo pasan recetas sin utensilios)
+    const utensiliosFaltantes = usuario
+      ? Object.values(UtensilioCocina).filter(
+          (u) => !usuario.utensiliosCocina.includes(u),
+        )
+      : [];
 
     const filtrosSeguridad: Prisma.RecetaWhereInput[] = [
       { fechaBaja: null },
@@ -306,6 +336,7 @@ export class MenusService {
       proteinas: true,
       carbohidratos: true,
       grasas: true,
+      grasasSaturadas: true,
       azucares: true,
       fibra: true,
       sodio: true,
@@ -401,7 +432,7 @@ export class MenusService {
         const errorNutri = calcularErrorDia(
           [...params.recetasOtrosPlatosDia, mapNutricion(r)],
           params.objetivos,
-          true,
+          params.evaluarMinimos,
         );
 
         const frescosCand = extraerFrescosIds(
@@ -491,7 +522,7 @@ export class MenusService {
       );
     }
 
-    // Caso límite Diagrama 4: si se hace reroll sobre un tupper, redirigir a su casillaOrigenId
+    // Si se hace reroll sobre un tupper, redirigir a su casillaOrigenId
     const redirigidaDesdeCasillaId =
       casillaSolicitada.casillaOrigenId !== null ? casillaSolicitada.id : null;
     const objetivoId =
@@ -545,6 +576,7 @@ export class MenusService {
               proteinas: true,
               carbohidratos: true,
               grasas: true,
+              grasasSaturadas: true,
               azucares: true,
               fibra: true,
               sodio: true,
@@ -645,6 +677,7 @@ export class MenusService {
         diasConservacionRequeridos,
         objetivos,
         recetasOtrosPlatosDia,
+        evaluarMinimos: true,
         recetaIdExcluir: dto.recetaId ? null : recetaAnteriorId,
         recetasSemanaIds,
         frescosSemanaIds,
@@ -740,7 +773,7 @@ export class MenusService {
         }
       }
 
-      // 3. Recalcular listaCompra haciendo merge (conserva comprado y gramosEnCasa)
+      // 3. Recalcular listaCompra haciendo merge (conserva comprado, gramosExtra y gramosEnCasa)
       const listaCompra = await this.recalcularListaCompraTx(
         tx,
         menuId,
@@ -843,6 +876,7 @@ export class MenusService {
               proteinas: true,
               carbohidratos: true,
               grasas: true,
+              grasasSaturadas: true,
               azucares: true,
               fibra: true,
               sodio: true,
@@ -932,6 +966,7 @@ export class MenusService {
           diasConservacionRequeridos: 0,
           objetivos,
           recetasOtrosPlatosDia,
+          evaluarMinimos: recetasOtrosPlatosDia.length > 0,
           recetasSemanaIds: new Set(
             casillasMismaSemana
               .map((c) => c.recetaId)
@@ -983,69 +1018,78 @@ export class MenusService {
     }
 
     // ------------------------------------------------------------------------
-    // RAMA B2: No se cocina ese día -> buscar día cocinable ANTERIOR (>= menu.fechaIni y >= hoy)
+    // RAMA B2: No se cocina ese día -> buscar en TODOS los días cocinables previos
+    // (>= menu.fechaIni y >= hoy) uno con una comida base compatible
     // ------------------------------------------------------------------------
-    let diaOrigenAnterior: Date | null = null;
     const totalDiasDesdeIni = diffDaysUtc(fecha, menu.fechaIni);
+    let hayAlgunDiaCocinablePrevio = false;
+    let diaOrigenIso = '';
+    let diasConservacion = 0;
+    let origenCompatible: (typeof todasCasillas)[number] | undefined;
 
     for (let offset = 1; offset <= totalDiasDesdeIni; offset++) {
       const candidato = new Date(fecha.getTime());
       candidato.setUTCDate(candidato.getUTCDate() - offset);
       if (candidato < hoy) break;
 
-      if (horario[getDiaSemanaKey(candidato)]?.puedeCocinar) {
-        diaOrigenAnterior = candidato;
+      const cfgCandidato = horario[getDiaSemanaKey(candidato)];
+      if (!cfgCandidato?.puedeCocinar) continue;
+
+      hayAlgunDiaCocinablePrevio = true;
+      const candIso = toIsoDay(candidato);
+      const diasDiff = diffDaysUtc(fecha, candidato);
+      const tiempoDisp =
+        cfgCandidato.tiempoDisponible ?? usuario?.tiempoMaxCocina ?? 45;
+
+      const candidatasOrigen = todasCasillas.filter(
+        (c) =>
+          toIsoDay(c.fecha) === candIso &&
+          c.casillaOrigenId === null &&
+          c.receta !== null,
+      );
+
+      // No mezclar nunca un POSTRE con un plato salado (PLATO_PRINCIPAL / PLATO_LIGERO)
+      const candidatasMismoGrupo = candidatasOrigen.filter((c) =>
+        dto.tipoPlato === TipoPlato.POSTRE
+          ? c.tipoPlato === TipoPlato.POSTRE
+          : c.tipoPlato !== TipoPlato.POSTRE,
+      );
+
+      if (candidatasMismoGrupo.length === 0) continue;
+
+      const elegidaOrigen =
+        (dto.recetaId
+          ? candidatasMismoGrupo.find((c) => c.recetaId === dto.recetaId)
+          : undefined) ??
+        candidatasMismoGrupo.find(
+          (c) =>
+            c.tipoPlato === dto.tipoPlato &&
+            (c.receta!.maxNevera >= diasDiff || c.receta!.esCongelable) &&
+            calcularTiempoInterpolado(
+              c.receta!,
+              c.racionesCocinar + dto.numPers,
+            ) <= tiempoDisp,
+        ) ??
+        candidatasMismoGrupo.find((c) => c.tipoPlato === dto.tipoPlato) ??
+        candidatasMismoGrupo[0];
+
+      if (elegidaOrigen?.receta) {
+        origenCompatible = elegidaOrigen;
+        diaOrigenIso = candIso;
+        diasConservacion = diasDiff;
         break;
       }
     }
 
-    if (!diaOrigenAnterior) {
+    if (!hayAlgunDiaCocinablePrevio) {
       throw new BadRequestException(
         'No existe ningún día cocinable anterior disponible para preparar un tupper para esa fecha.',
       );
     }
 
-    const diaOrigenIso = toIsoDay(diaOrigenAnterior);
-    const diasConservacion = diffDaysUtc(fecha, diaOrigenAnterior);
-    const tiempoDispOrigen =
-      horario[getDiaSemanaKey(diaOrigenAnterior)]?.tiempoDisponible ??
-      usuario?.tiempoMaxCocina ??
-      45;
-
-    const candidatasOrigen = todasCasillas.filter(
-      (c) =>
-        toIsoDay(c.fecha) === diaOrigenIso &&
-        c.casillaOrigenId === null &&
-        c.receta !== null,
-    );
-
-    // No mezclar nunca un POSTRE con un plato salado (PLATO_PRINCIPAL / PLATO_LIGERO)
-    const candidatasMismoGrupo = candidatasOrigen.filter((c) =>
-      dto.tipoPlato === TipoPlato.POSTRE
-        ? c.tipoPlato === TipoPlato.POSTRE
-        : c.tipoPlato !== TipoPlato.POSTRE,
-    );
-
-    const origenCompatible =
-      (dto.recetaId
-        ? candidatasMismoGrupo.find((c) => c.recetaId === dto.recetaId)
-        : undefined) ??
-      candidatasMismoGrupo.find(
-        (c) =>
-          c.tipoPlato === dto.tipoPlato &&
-          (c.receta!.maxNevera >= diasConservacion ||
-            c.receta!.esCongelable) &&
-          calcularTiempoInterpolado(
-            c.receta!,
-            c.racionesCocinar + dto.numPers,
-          ) <= tiempoDispOrigen,
-      ) ??
-      candidatasMismoGrupo.find((c) => c.tipoPlato === dto.tipoPlato) ??
-      candidatasMismoGrupo[0];
-
     if (!origenCompatible || !origenCompatible.receta) {
       throw new BadRequestException(
-        `El día cocinable anterior (${diaOrigenIso}) no tiene ninguna comida compatible sobre la que añadir raciones de tupper.`,
+        'Ningún día cocinable anterior tiene una comida compatible sobre la que añadir raciones de tupper.',
       );
     }
 
@@ -1107,6 +1151,11 @@ export class MenusService {
   // ============================================================================
 
   async previewMenuInvitado(dto: PreviewMenuInvitadoDto) {
+    const errorDieta = validarDietasCompatibles(dto.dieta);
+    if (errorDieta) {
+      throw new BadRequestException(errorDieta);
+    }
+
     const fechaInicio = dto.fechaInicio
       ? toDateOnly(dto.fechaInicio)
       : toDateOnly(new Date());
@@ -1125,7 +1174,8 @@ export class MenusService {
     const frecCompra = dto.frecCompra ?? FrecuenciaCompra.SEMANAL;
     const interesEnAprender = dto.interesEnAprender ?? NivelInteres.MEDIO;
     const tiempoMaxCocina = dto.tiempoMaxCocina ?? 45;
-    const horarioSemanal = (dto.horarioSemanal as HorarioSemanal) ?? null;
+    const horarioSemanal =
+      (dto.horarioSemanal as unknown as HorarioSemanal | undefined) ?? null;
 
     const pool = await this.poolBuilder.construirPool({
       userId: null,
@@ -1268,16 +1318,7 @@ export class MenusService {
     const fechaIniDate = toDateOnly(plan.fechaIni);
     const fechaFinDate = toDateOnly(plan.fechaFin);
 
-    const existente = await this.prisma.menu.findUnique({
-      where: { userId_fechaIni: { userId, fechaIni: fechaIniDate } },
-      select: { id: true },
-    });
-
-    if (existente) {
-      throw new ConflictException(
-        `Ya tienes un menú que empieza el ${plan.fechaIni} (ID ${existente.id}).`,
-      );
-    }
+    await this.verificarSinSolapamiento(userId, fechaIniDate, fechaFinDate);
 
     const menuCreado = await this.prisma.$transaction(async (tx) => {
       const menu = await tx.menu.create({
@@ -1386,16 +1427,7 @@ export class MenusService {
       );
     }
 
-    const existente = await this.prisma.menu.findUnique({
-      where: { userId_fechaIni: { userId, fechaIni } },
-      select: { id: true },
-    });
-
-    if (existente) {
-      throw new ConflictException(
-        `Ya tienes un menú que empieza el ${toIsoDay(fechaIni)} (ID ${existente.id}).`,
-      );
-    }
+    await this.verificarSinSolapamiento(userId, fechaIni, fechaFin);
 
     return this.prisma.menu.create({
       data: {
@@ -1456,17 +1488,24 @@ export class MenusService {
       );
     }
 
-    if (dto.fechaIni && toIsoDay(nuevaIni) !== toIsoDay(actual.fechaIni)) {
-      const conflicto = await this.prisma.menu.findUnique({
+    if (dto.fechaIni !== undefined || dto.fechaFin !== undefined) {
+      await this.verificarSinSolapamiento(
+        actual.userId,
+        nuevaIni,
+        nuevaFin,
+        menuId,
+      );
+
+      const fueraDeRango = await this.prisma.casillaMenu.count({
         where: {
-          userId_fechaIni: { userId: actual.userId, fechaIni: nuevaIni },
+          menuId,
+          OR: [{ fecha: { lt: nuevaIni } }, { fecha: { gt: nuevaFin } }],
         },
-        select: { id: true },
       });
 
-      if (conflicto && conflicto.id !== menuId) {
-        throw new ConflictException(
-          `Ya existe otro menú para la fecha ${toIsoDay(nuevaIni)}.`,
+      if (fueraDeRango > 0) {
+        throw new BadRequestException(
+          `No puedes acortar el rango del menú porque quedarían ${fueraDeRango} casillas fuera de fecha.`,
         );
       }
     }
@@ -1592,6 +1631,9 @@ export class MenusService {
 
     const actual = await this.prisma.casillaMenu.findFirst({
       where: { id: casillaId, menuId },
+      include: {
+        tuppersDerivados: { select: { id: true } },
+      },
     });
 
     if (!actual) {
@@ -1614,6 +1656,12 @@ export class MenusService {
       if (dto.casillaOrigenId === casillaId) {
         throw new BadRequestException(
           'Una casilla no puede ser su propia casilla origen.',
+        );
+      }
+
+      if ((actual.tuppersDerivados?.length ?? 0) > 0) {
+        throw new BadRequestException(
+          'Esta casilla ya tiene tuppers asociados y no puede convertirse en tupper de otra.',
         );
       }
 
@@ -1653,6 +1701,45 @@ export class MenusService {
       }
     }
 
+    const propagarRecetaATuppers =
+      recetaIdFinal !== undefined &&
+      recetaIdFinal !== actual.recetaId &&
+      (actual.tuppersDerivados?.length ?? 0) > 0;
+
+    if (propagarRecetaATuppers) {
+      return this.prisma.$transaction(async (tx) => {
+        await tx.casillaMenu.updateMany({
+          where: { casillaOrigenId: casillaId },
+          data: { recetaId: recetaIdFinal },
+        });
+
+        return tx.casillaMenu.update({
+          where: { id: casillaId },
+          data: {
+            ...(dto.fecha !== undefined && { fecha: nuevaFecha }),
+            ...(dto.tipoComida !== undefined && { tipoComida: dto.tipoComida }),
+            ...(dto.tipoPlato !== undefined && { tipoPlato: dto.tipoPlato }),
+            ...(dto.numPers !== undefined && { numPers: dto.numPers }),
+            ...(dto.puedeCocinar !== undefined && {
+              puedeCocinar: dto.puedeCocinar,
+            }),
+            ...(racionesFinal !== undefined && {
+              racionesCocinar: racionesFinal,
+            }),
+            ...(dto.casillaOrigenId !== undefined && {
+              casillaOrigenId: dto.casillaOrigenId,
+            }),
+            recetaId: recetaIdFinal,
+          },
+          include: {
+            receta: {
+              select: { id: true, nombre: true, calorias: true, raciones: true },
+            },
+          },
+        });
+      });
+    }
+
     return this.prisma.casillaMenu.update({
       where: { id: casillaId },
       data: {
@@ -1682,7 +1769,11 @@ export class MenusService {
 
     const actual = await this.prisma.casillaMenu.findFirst({
       where: { id: casillaId, menuId },
-      select: { id: true },
+      include: {
+        tuppersDerivados: {
+          select: { id: true, numPers: true },
+        },
+      },
     });
 
     if (!actual) {
@@ -1691,7 +1782,39 @@ export class MenusService {
       );
     }
 
-    await this.prisma.casillaMenu.delete({ where: { id: casillaId } });
+    await this.prisma.$transaction(async (tx) => {
+      // Si es un tupper, restamos sus raciones de la casilla origen
+      if (actual.casillaOrigenId !== null) {
+        const origen = await tx.casillaMenu.findUnique({
+          where: { id: actual.casillaOrigenId },
+          select: { id: true, numPers: true, racionesCocinar: true },
+        });
+        if (origen) {
+          const nuevasRaciones = Math.max(
+            origen.numPers,
+            origen.racionesCocinar - actual.numPers,
+          );
+          await tx.casillaMenu.update({
+            where: { id: origen.id },
+            data: { racionesCocinar: nuevasRaciones },
+          });
+        }
+      }
+
+      // Si es origen con tuppers derivados, los independizamos para evitar platos fantasma (racionesCocinar=0)
+      for (const tupper of actual.tuppersDerivados ?? []) {
+        await tx.casillaMenu.update({
+          where: { id: tupper.id },
+          data: {
+            casillaOrigenId: null,
+            racionesCocinar: tupper.numPers,
+          },
+        });
+      }
+
+      await tx.casillaMenu.delete({ where: { id: casillaId } });
+    });
+
     return { mensaje: `Casilla ${casillaId} eliminada correctamente.` };
   }
 
@@ -1733,15 +1856,17 @@ export class MenusService {
     }
 
     const actual = lista.items[index];
-    const nuevosNecesarios =
+    const nuevosExtra =
       dto.gramosExtra !== undefined
-        ? round2(actual.gramosNecesarios + dto.gramosExtra)
-        : actual.gramosNecesarios;
+        ? round2(dto.gramosExtra)
+        : round2(actual.gramosExtra ?? 0);
     const nuevosEnCasa =
       dto.gramosEnCasa !== undefined
         ? round2(dto.gramosEnCasa)
         : actual.gramosEnCasa;
-    const gramosRestantes = round2(Math.max(0, nuevosNecesarios - nuevosEnCasa));
+    const gramosRestantes = round2(
+      Math.max(0, actual.gramosNecesarios + nuevosExtra - nuevosEnCasa),
+    );
 
     const mediciones = await this.prisma.medicionAlternativa.findMany({
       where: { ingredientId: ingredienteId },
@@ -1760,7 +1885,7 @@ export class MenusService {
 
     const actualizado = {
       ...actual,
-      gramosNecesarios: nuevosNecesarios,
+      gramosExtra: nuevosExtra,
       gramosEnCasa: nuevosEnCasa,
       gramos: gramosRestantes,
       textoMostrado,

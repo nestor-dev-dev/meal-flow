@@ -1,18 +1,21 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 import {
   IsArray,
   IsDateString,
   IsEnum,
   IsInt,
+  IsNotEmpty,
   IsNumber,
-  IsObject,
   IsOptional,
   IsString,
   IsUrl,
   Max,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
+import { HorarioSemanalDto } from '../../../common/dto/horario-semanal.dto.js';
 import {
   Dieta,
   FrecuenciaCompra,
@@ -27,6 +30,7 @@ export class UpdateProfileDto {
   @ApiPropertyOptional({ example: 'Usuario Demo' })
   @IsOptional()
   @IsString()
+  @IsNotEmpty()
   @MaxLength(100)
   nombre?: string;
 
@@ -44,7 +48,7 @@ export class UpdateProfileDto {
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(25)
-  @Max(350)
+  @Max(300)
   peso?: number;
 
   @ApiPropertyOptional({ example: '1999-05-15' })
@@ -93,11 +97,12 @@ export class UpdateProfileDto {
 
   @ApiPropertyOptional({
     example: 0.5,
-    description: 'Variación semanal objetivo en kg',
+    description:
+      'Variación semanal objetivo en kg (valor positivo; el sentido lo define objetivoCalorico)',
   })
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
-  @Min(-2)
+  @Min(0.05)
   @Max(2)
   ritmoVarianzaPeso?: number;
 
@@ -114,6 +119,7 @@ export class UpdateProfileDto {
   utensiliosCocina?: UtensilioCocina[];
 
   @ApiPropertyOptional({
+    type: HorarioSemanalDto,
     description: 'Plantilla JSONB semanal (lunes a domingo)',
     example: {
       lunes: {
@@ -131,6 +137,7 @@ export class UpdateProfileDto {
     },
   })
   @IsOptional()
-  @IsObject()
-  horarioSemanal?: Record<string, unknown>;
+  @ValidateNested()
+  @Type(() => HorarioSemanalDto)
+  horarioSemanal?: HorarioSemanalDto;
 }

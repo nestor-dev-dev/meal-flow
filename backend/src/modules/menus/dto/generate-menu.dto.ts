@@ -1,15 +1,17 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 import {
   IsArray,
   IsDateString,
   IsEnum,
   IsInt,
   IsNumber,
-  IsObject,
   IsOptional,
   Max,
   Min,
+  ValidateNested,
 } from 'class-validator';
+import { HorarioSemanalDto } from '../../../common/dto/horario-semanal.dto.js';
 import {
   Dieta,
   FrecuenciaCompra,
@@ -34,7 +36,7 @@ export class GenerateMenuDto {
 export class PreviewMenuInvitadoDto extends GenerateMenuDto {
   @ApiPropertyOptional({ example: 75 })
   @IsOptional()
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(25)
   @Max(300)
   peso?: number;
@@ -42,8 +44,8 @@ export class PreviewMenuInvitadoDto extends GenerateMenuDto {
   @ApiPropertyOptional({ example: 175 })
   @IsOptional()
   @IsInt()
-  @Min(50)
-  @Max(260)
+  @Min(80)
+  @Max(250)
   altura?: number;
 
   @ApiPropertyOptional({ example: '2000-05-15' })
@@ -74,9 +76,9 @@ export class PreviewMenuInvitadoDto extends GenerateMenuDto {
 
   @ApiPropertyOptional({ example: 0.5 })
   @IsOptional()
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.05)
-  @Max(2.0)
+  @Max(2)
   ritmoVarianzaPeso?: number;
 
   @ApiPropertyOptional({ enum: Dieta, isArray: true, example: [] })
@@ -100,7 +102,10 @@ export class PreviewMenuInvitadoDto extends GenerateMenuDto {
   @IsEnum(UtensilioCocina, { each: true })
   utensiliosCocina?: UtensilioCocina[];
 
-  @ApiPropertyOptional({ enum: FrecuenciaCompra, example: FrecuenciaCompra.SEMANAL })
+  @ApiPropertyOptional({
+    enum: FrecuenciaCompra,
+    example: FrecuenciaCompra.SEMANAL,
+  })
   @IsOptional()
   @IsEnum(FrecuenciaCompra)
   frecCompra?: FrecuenciaCompra;
@@ -113,8 +118,8 @@ export class PreviewMenuInvitadoDto extends GenerateMenuDto {
   @ApiPropertyOptional({ example: 45 })
   @IsOptional()
   @IsInt()
-  @Min(0)
-  @Max(1440)
+  @Min(5)
+  @Max(300)
   tiempoMaxCocina?: number;
 
   @ApiPropertyOptional({
@@ -125,9 +130,11 @@ export class PreviewMenuInvitadoDto extends GenerateMenuDto {
   @IsOptional()
   @IsArray()
   @IsInt({ each: true })
+  @Min(1, { each: true })
   alergiasIds?: number[];
 
   @ApiPropertyOptional({
+    type: HorarioSemanalDto,
     description: 'Plantilla semanal opcional; si se omite usa horario estándar',
     example: {
       lunes: {
@@ -156,6 +163,7 @@ export class PreviewMenuInvitadoDto extends GenerateMenuDto {
     },
   })
   @IsOptional()
-  @IsObject()
-  horarioSemanal?: Record<string, unknown>;
+  @ValidateNested()
+  @Type(() => HorarioSemanalDto)
+  horarioSemanal?: HorarioSemanalDto;
 }

@@ -1,9 +1,14 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { PreviewObjetivosDto } from './dto/preview-objetivos.dto.js';
 import {
   calcularObjetivosDiarios,
   ObjetivosNutricionalesDiarios,
+  validarDietasCompatibles,
 } from './engine/biometrics.engine.js';
 
 @Injectable()
@@ -32,14 +37,14 @@ export class AlgorithmService {
     }
 
     return calcularObjetivosDiarios({
-      peso: usuario.peso !== null ? Number(usuario.peso) : null,
+      peso: usuario.peso != null ? Number(usuario.peso) : null,
       altura: usuario.altura,
       fechaNacimiento: usuario.fechaNacimiento,
       sexo: usuario.sexo,
       nivelActividad: usuario.nivelActividad,
       objetivoCalorico: usuario.objetivoCalorico,
       ritmoVarianzaPeso:
-        usuario.ritmoVarianzaPeso !== null
+        usuario.ritmoVarianzaPeso != null
           ? Number(usuario.ritmoVarianzaPeso)
           : null,
       dieta: usuario.dieta,
@@ -49,6 +54,11 @@ export class AlgorithmService {
   previewObjetivosInvitado(
     dto: PreviewObjetivosDto,
   ): ObjetivosNutricionalesDiarios {
+    const errorDieta = validarDietasCompatibles(dto.dieta);
+    if (errorDieta) {
+      throw new BadRequestException(errorDieta);
+    }
+
     return calcularObjetivosDiarios(dto);
   }
 }

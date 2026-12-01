@@ -43,6 +43,7 @@ const RECETA_POOL_SELECT = {
   proteinas: true,
   carbohidratos: true,
   grasas: true,
+  grasasSaturadas: true,
   azucares: true,
   fibra: true,
   sodio: true,
@@ -92,6 +93,7 @@ function mapRecetaToPool(row: RecetaDbRow, esGuardada: boolean): RecetaPool {
     proteinas: Number(row.proteinas),
     carbohidratos: Number(row.carbohidratos),
     grasas: Number(row.grasas),
+    grasasSaturadas: Number(row.grasasSaturadas),
     azucares: Number(row.azucares),
     fibra: Number(row.fibra),
     sodio: Number(row.sodio),
@@ -154,6 +156,36 @@ function techoCaloriasPorBucket(
 export class PoolBuilderService {
   constructor(private readonly prisma: PrismaService) {}
 
+  /**
+   * Muestreo uniforme sin sesgo por ID: consulta solo IDs compatibles, baraja en RAM
+   * y carga los campos completos únicamente para las filas seleccionadas.
+   */
+  private async findManyRandom(
+    where: Prisma.RecetaWhereInput,
+    take: number,
+  ): Promise<RecetaDbRow[]> {
+    if (take <= 0) return [];
+
+    const idRows = await this.prisma.receta.findMany({
+      where,
+      select: { id: true },
+    });
+
+    if (idRows.length === 0) return [];
+
+    const ids = idRows.map((r) => r.id);
+    for (let i = ids.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [ids[i], ids[j]] = [ids[j], ids[i]];
+    }
+
+    const seleccionados = ids.slice(0, take);
+    return this.prisma.receta.findMany({
+      where: { id: { in: seleccionados } },
+      select: RECETA_POOL_SELECT,
+    });
+  }
+
   async construirPool(input: ConstruirPoolInput): Promise<PoolRecetas> {
     const horario = normalizarHorarioSemanal(
       input.horarioSemanal,
@@ -184,9 +216,9 @@ export class PoolBuilderService {
       }
     }
 
-    const bucketsActivos = (Object.keys(casillasPorBucket) as BucketPool[]).filter(
-      (b) => casillasPorBucket[b] > 0,
-    );
+    const bucketsActivos = (
+      Object.keys(casillasPorBucket) as BucketPool[]
+    ).filter((b) => casillasPorBucket[b] > 0);
 
     const guardadasSet = new Set(input.guardadasIds);
 
@@ -203,16 +235,15 @@ export class PoolBuilderService {
     }
 
     // utensilios_receta ⊆ utensilios_usuario <=> NOT (utensilios_receta && utensilios_faltantes)
-    if (input.utensiliosCocina.length > 0) {
-      const utensiliosUsuario = new Set(input.utensiliosCocina);
-      const utensiliosFaltantes = Object.values(UtensilioCocina).filter(
-        (u) => !utensiliosUsuario.has(u),
-      );
-      if (utensiliosFaltantes.length > 0) {
-        filtrosSeguridad.push({
-          NOT: { utensiliosCocina: { hasSome: utensiliosFaltantes } },
-        });
-      }
+    // Si utensiliosCocina es [], todos los utensilios faltan -> solo pasan recetas sin utensilios.
+    const utensiliosUsuario = new Set(input.utensiliosCocina);
+    const utensiliosFaltantes = Object.values(UtensilioCocina).filter(
+      (u) => !utensiliosUsuario.has(u),
+    );
+    if (utensiliosFaltantes.length > 0) {
+      filtrosSeguridad.push({
+        NOT: { utensiliosCocina: { hasSome: utensiliosFaltantes } },
+      });
     }
 
     // Podas de techo por nutrientes críticos (80% del tope diario)
@@ -242,6 +273,20 @@ export class PoolBuilderService {
           lte: input.objetivos.rangos.carbohidratosG.max * 0.8,
         },
       });
+    }
+    if (input.dieta.includes(Dieta.BAJA_EN_GRASA)) {
+      if (input.objetivos.rangos.grasasG.max) {
+        filtrosNutrientesCriticos.push({
+          grasas: { lte: input.objetivos.rangos.grasasG.max * 0.8 },
+        });
+      }
+      if (input.objetivos.rangos.grasasSaturadasG.max) {
+        filtrosNutrientesCriticos.push({
+          grasasSaturadas: {
+            lte: input.objetivos.rangos.grasasSaturadasG.max * 0.8,
+          },
+        });
+      }
     }
 
     const pool: PoolRecetas = {
@@ -276,22 +321,28 @@ export class PoolBuilderService {
           ],
         };
 
+        const excluirGuardadasEnAzar =
+          cupoGuardadas > 0 && input.guardadasIds.length > 0;
+
         const [rowsGuardadas, rowsAzar] = await Promise.all([
           cupoGuardadas > 0 && input.guardadasIds.length > 0
-            ? this.prisma.receta.findMany({
-                where: {
-                  AND: [wherePodado, { id: { in: input.guardadasIds } }],
-                },
-                take: cupoGuardadas,
-                select: RECETA_POOL_SELECT,
-              })
+            ? this.findManyRandom(
+                { AND: [wherePodado, { id: { in: input.guardadasIds } }] },
+                cupoGuardadas,
+              )
             : Promise.resolve([] as RecetaDbRow[]),
           cupoAzar > 0
-            ? this.prisma.receta.findMany({
-                where: wherePodado,
-                take: cupoAzar,
-                select: RECETA_POOL_SELECT,
-              })
+            ? this.findManyRandom(
+                excluirGuardadasEnAzar
+                  ? {
+                      AND: [
+                        wherePodado,
+                        { id: { notIn: input.guardadasIds } },
+                      ],
+                    }
+                  : wherePodado,
+                cupoAzar,
+              )
             : Promise.resolve([] as RecetaDbRow[]),
         ]);
 
@@ -305,19 +356,18 @@ export class PoolBuilderService {
           }
         }
 
-        // Rescate 1: completar hasta cubrir 1 semana dentro de las podas
+        // Rescate 1: completar hasta cubrir al menos 1 semana dentro de las podas
         if (mapa.size < casillasPorBucket[bucket]) {
           const excluidos = Array.from(mapa.keys());
-          const rescate = await this.prisma.receta.findMany({
-            where: {
+          const rescate = await this.findManyRandom(
+            {
               AND: [
                 wherePodado,
                 ...(excluidos.length > 0 ? [{ id: { notIn: excluidos } }] : []),
               ],
             },
-            take: casillasPorBucket[bucket] * 2,
-            select: RECETA_POOL_SELECT,
-          });
+            casillasPorBucket[bucket] * 2,
+          );
           for (const r of rescate) {
             if (!mapa.has(r.id)) {
               mapa.set(r.id, mapRecetaToPool(r, guardadasSet.has(r.id)));
@@ -327,13 +377,10 @@ export class PoolBuilderService {
 
         // Rescate 2: si sigue vacío, relaja podas de techo manteniendo SIEMPRE seguridad (alergias/dieta/utensilios)
         if (mapa.size === 0) {
-          const rescateRelajado = await this.prisma.receta.findMany({
-            where: {
-              AND: [...filtrosSeguridad, wherePorBucket(bucket)],
-            },
-            take: Math.max(5, casillasPorBucket[bucket]),
-            select: RECETA_POOL_SELECT,
-          });
+          const rescateRelajado = await this.findManyRandom(
+            { AND: [...filtrosSeguridad, wherePorBucket(bucket)] },
+            Math.max(5, casillasPorBucket[bucket]),
+          );
           for (const r of rescateRelajado) {
             if (!mapa.has(r.id)) {
               mapa.set(r.id, mapRecetaToPool(r, guardadasSet.has(r.id)));

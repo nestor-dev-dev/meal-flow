@@ -4,6 +4,11 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  Dieta,
+  TipoComida,
+  TipoPlato,
+} from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { UsersService } from './users.service.js';
 
@@ -19,13 +24,18 @@ describe('UsersService', () => {
       create: ReturnType<typeof vi.fn>;
       delete: ReturnType<typeof vi.fn>;
     };
+    subCategoria: {
+      findMany: ReturnType<typeof vi.fn>;
+    };
     ingrediente: {
       findUnique: ReturnType<typeof vi.fn>;
+      findMany: ReturnType<typeof vi.fn>;
     };
     noPuedeTomar: {
       findMany: ReturnType<typeof vi.fn>;
       upsert: ReturnType<typeof vi.fn>;
       delete: ReturnType<typeof vi.fn>;
+      createMany: ReturnType<typeof vi.fn>;
     };
     $transaction: ReturnType<typeof vi.fn>;
   };
@@ -34,27 +44,60 @@ describe('UsersService', () => {
     prisma = {
       usuario: { update: vi.fn(), findUnique: vi.fn() },
       sigue: { findUnique: vi.fn(), create: vi.fn(), delete: vi.fn() },
-      ingrediente: { findUnique: vi.fn() },
-      noPuedeTomar: { findMany: vi.fn(), upsert: vi.fn(), delete: vi.fn() },
+      subCategoria: { findMany: vi.fn() },
+      ingrediente: { findUnique: vi.fn(), findMany: vi.fn() },
+      noPuedeTomar: {
+        findMany: vi.fn(),
+        upsert: vi.fn(),
+        delete: vi.fn(),
+        createMany: vi.fn(),
+      },
       $transaction: vi.fn().mockResolvedValue([]),
     };
     service = new UsersService(prisma as unknown as PrismaService);
   });
 
   describe('updateMe', () => {
-    it('convierte fechaNacimiento a Date y pasa horarioSemanal correctamente', async () => {
+    it('convierte fechaNacimiento a Date, recorta nombre y pasa horarioSemanal correctamente', async () => {
       prisma.usuario.update.mockResolvedValue({ id: 2, altura: 180 });
 
+      const horario = {
+        lunes: {
+          puedeCocinar: true,
+          tiempoDisponible: 40,
+          comidas: [
+            {
+              tipoComida: TipoComida.COMIDA,
+              tipoPlato: TipoPlato.PLATO_PRINCIPAL,
+              numPers: 1,
+              requiereTupper: false,
+            },
+          ],
+        },
+      };
+
       await service.updateMe(2, {
+        nombre: '  Néstor  ',
         altura: 180,
         fechaNacimiento: '1999-05-15',
-        horarioSemanal: { lunes: ['COMIDA'] },
+        horarioSemanal: horario,
       });
 
       const call = prisma.usuario.update.mock.calls[0][0];
       expect(call.where).toEqual({ id: 2 });
+      expect(call.data.nombre).toBe('Néstor');
       expect(call.data.fechaNacimiento).toBeInstanceOf(Date);
-      expect(call.data.horarioSemanal).toEqual({ lunes: ['COMIDA'] });
+      expect(call.data.horarioSemanal).toEqual(horario);
+    });
+
+    it('rechaza dietas contradictorias (KETO + BAJA_EN_GRASA) y nombres solo con espacios (400)', async () => {
+      await expect(
+        service.updateMe(2, { dieta: [Dieta.KETO, Dieta.BAJA_EN_GRASA] }),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(service.updateMe(2, { nombre: '   ' })).rejects.toThrow(
+        BadRequestException,
+      );
     });
   });
 
@@ -124,6 +167,14 @@ describe('UsersService', () => {
       expect(prisma.noPuedeTomar.delete).toHaveBeenCalledWith({
         where: { userId_ingredienteId: { userId: 2, ingredienteId: 680 } },
       });
+    });
+
+    it('addAlergiasPorGrupo lanza 404 si los subcategoryIds no existen en BD', async () => {
+      prisma.subCategoria.findMany.mockResolvedValue([]);
+
+      await expect(
+        service.addAlergiasPorGrupo(2, { subcategoryIds: [9999] }),
+      ).rejects.toThrow(NotFoundException);
     });
   });
 

@@ -9,6 +9,7 @@ import {
   Dificultad,
   TipoComida,
   TipoPlato,
+  UtensilioCocina,
 } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { RecipesService } from './recipes.service.js';
@@ -16,6 +17,9 @@ import { RecipesService } from './recipes.service.js';
 describe('RecipesService', () => {
   let service: RecipesService;
   let prisma: {
+    usuario: { findUnique: ReturnType<typeof vi.fn> };
+    noPuedeTomar: { findMany: ReturnType<typeof vi.fn> };
+    sigue: { findMany: ReturnType<typeof vi.fn> };
     ingrediente: { findMany: ReturnType<typeof vi.fn> };
     receta: {
       create: ReturnType<typeof vi.fn>;
@@ -43,8 +47,10 @@ describe('RecipesService', () => {
       aggregate: ReturnType<typeof vi.fn>;
     };
     algoritmoReceta: {
+      findMany: ReturnType<typeof vi.fn>;
       findUnique: ReturnType<typeof vi.fn>;
       upsert: ReturnType<typeof vi.fn>;
+      update: ReturnType<typeof vi.fn>;
     };
     algoritmoIngrediente: {
       findMany: ReturnType<typeof vi.fn>;
@@ -55,6 +61,9 @@ describe('RecipesService', () => {
 
   beforeEach(() => {
     prisma = {
+      usuario: { findUnique: vi.fn().mockResolvedValue(null) },
+      noPuedeTomar: { findMany: vi.fn().mockResolvedValue([]) },
+      sigue: { findMany: vi.fn().mockResolvedValue([]) },
       ingrediente: { findMany: vi.fn() },
       receta: {
         create: vi.fn(),
@@ -70,7 +79,7 @@ describe('RecipesService', () => {
       },
       leGusta: {
         findUnique: vi.fn(),
-        findMany: vi.fn(),
+        findMany: vi.fn().mockResolvedValue([]),
         create: vi.fn(),
         delete: vi.fn(),
       },
@@ -82,8 +91,10 @@ describe('RecipesService', () => {
         aggregate: vi.fn(),
       },
       algoritmoReceta: {
+        findMany: vi.fn().mockResolvedValue([]),
         findUnique: vi.fn().mockResolvedValue(null),
         upsert: vi.fn().mockResolvedValue({}),
+        update: vi.fn().mockResolvedValue({}),
       },
       algoritmoIngrediente: {
         findMany: vi.fn().mockResolvedValue([]),
@@ -178,6 +189,40 @@ describe('RecipesService', () => {
     });
   });
 
+  describe('search y feed', () => {
+    it('search ordena notaMedia con nulls: last para no priorizar recetas sin reseñas', async () => {
+      prisma.$transaction.mockResolvedValue([1, [{ id: 1 }]]);
+
+      await service.search({ page: 1, limit: 20 });
+
+      expect(prisma.receta.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orderBy: [
+            { notaMedia: { sort: 'desc', nulls: 'last' } },
+            { fechaCreacion: 'desc' },
+          ],
+        }),
+      );
+    });
+
+    it('getFeed empuja filtro SQL de utensilios incluso si utensiliosCocina es []', async () => {
+      prisma.usuario.findUnique.mockResolvedValue({
+        dieta: [],
+        utensiliosCocina: [],
+      });
+      prisma.receta.findMany.mockResolvedValue([]);
+
+      await service.getFeed(2, { page: 1, limit: 30, seed: 123456 });
+
+      const queryArg = prisma.receta.findMany.mock.calls[0][0];
+      expect(queryArg.where.AND).toContainEqual({
+        NOT: {
+          utensiliosCocina: { hasSome: Object.values(UtensilioCocina) },
+        },
+      });
+    });
+  });
+
   describe('update y softDelete (permisos y recálculo)', () => {
     it('lanza 403 si otro usuario no admin intenta editar o borrar', async () => {
       prisma.receta.findFirst.mockResolvedValue({
@@ -256,7 +301,7 @@ describe('RecipesService', () => {
     });
   });
 
-  describe('LeGusta, Dislike y Reseñas', () => {
+  describe('LeGusta, Dislike, Reseñas y Votación de Tiempo', () => {
     it('saveRecipe lanza 409 si ya estaba guardada', async () => {
       prisma.receta.findFirst.mockResolvedValue({ id: 1 });
       prisma.leGusta.findUnique.mockResolvedValue({ userId: 2 });
@@ -305,6 +350,51 @@ describe('RecipesService', () => {
 
       const res = await service.removeResena(1, 2);
       expect(res.notaMedia).toBeNull();
+    });
+
+    it('votarTiempo ejecuta en transacción con incremento atómico, dispara COCINADA y bloquea doble voto (409)', async () => {
+      prisma.$transaction.mockImplementation(async (cb) => cb(prisma));
+      prisma.receta.findFirst.mockResolvedValue({
+        id: 1,
+        raciones: 2,
+        sumaTiempos: 40,
+        numVotosTiempo: 2,
+        tiempoMedio: 20,
+        sumaTiemposDobles: 0,
+        numVotosTiempoDoble: 0,
+        tiempoDobleMedio: 0,
+      });
+      prisma.algoritmoReceta.findUnique
+        .mockResolvedValueOnce(null) // check esVotadoTiempo
+        .mockResolvedValueOnce({ puntuacion: 60 }); // lectura de aplicarEventoAfinidadTx
+      prisma.receta.update
+        .mockResolvedValueOnce({ sumaTiempos: 66, numVotosTiempo: 3 }) // increment
+        .mockResolvedValueOnce({}); // tiempoMedio
+
+      const res = await service.votarTiempo(1, 2, {
+        racionesCocinadas: 2,
+        minutosReales: 26,
+      });
+
+      expect(res.tramo).toBe('SIMPLE');
+      expect(res.tiempoMedio).toBe(22);
+      expect(prisma.algoritmoReceta.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({ puntuacion: 63 }),
+        }),
+      );
+      expect(prisma.algoritmoReceta.update).toHaveBeenCalledWith({
+        where: { userId_recetaId: { userId: 2, recetaId: 1 } },
+        data: { esVotadoTiempo: true },
+      });
+
+      // Segundo voto del mismo usuario -> 409
+      prisma.algoritmoReceta.findUnique.mockResolvedValueOnce({
+        esVotadoTiempo: true,
+      });
+      await expect(
+        service.votarTiempo(1, 2, { racionesCocinadas: 2, minutosReales: 25 }),
+      ).rejects.toThrow(ConflictException);
     });
 
     it('findOne lanza 404 si la receta no existe o está dada de baja', async () => {

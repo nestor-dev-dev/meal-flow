@@ -22,7 +22,7 @@ describe('AuthService', () => {
   const originalEnv = process.env.NODE_ENV;
 
   beforeEach(() => {
-    process.env.NODE_ENV = 'test';
+    process.env.NODE_ENV = 'development';
     prisma = {
       usuario: {
         findFirst: vi.fn(),
@@ -109,7 +109,7 @@ describe('AuthService', () => {
   });
 
   describe('login', () => {
-    it('inicia sesión con contraseña válida, oculta contrasenaHash y guarda token si es admin', async () => {
+    it('inicia sesión con contraseña válida, usa select sin googleId, oculta contrasenaHash y guarda token en development', async () => {
       const hash = await bcrypt.hash('ClaveAdmin123', 4);
       prisma.usuario.findFirst.mockResolvedValue({
         id: 1,
@@ -125,12 +125,15 @@ describe('AuthService', () => {
         contrasena: 'ClaveAdmin123',
       });
 
+      const queryArg = prisma.usuario.findFirst.mock.calls[0][0];
+      expect(queryArg.select).toBeDefined();
+      expect(queryArg.select.googleId).toBeUndefined();
       expect(res.accessToken).toBe('signed-jwt-token');
       expect('contrasenaHash' in res.user).toBe(false);
       expect(service.getLastDevAdminToken()).toBe('signed-jwt-token');
     });
 
-    it('no expone getLastDevAdminToken en producción', async () => {
+    it('no expone getLastDevAdminToken en producción ni si NODE_ENV no es development', async () => {
       const hash = await bcrypt.hash('ClaveAdmin123', 4);
       prisma.usuario.findFirst.mockResolvedValue({
         id: 1,
@@ -145,7 +148,13 @@ describe('AuthService', () => {
         identificador: 'admin',
         contrasena: 'ClaveAdmin123',
       });
+      expect(service.getLastDevAdminToken()).toBeNull();
 
+      delete process.env.NODE_ENV;
+      await service.login({
+        identificador: 'admin',
+        contrasena: 'ClaveAdmin123',
+      });
       expect(service.getLastDevAdminToken()).toBeNull();
     });
 

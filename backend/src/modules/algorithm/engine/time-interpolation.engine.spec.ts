@@ -57,4 +57,16 @@ describe('time-interpolation.engine (Algoritmo 7)', () => {
     expect(votoTroll.tiempoAceptado).toBe(90);
     expect(votoTroll.fueRecortadoPorAntiTroll).toBe(true);
   });
+
+  it('ancla el primer voto del tramo DOBLE (T2=0) a T1*1.35 para bloquear trolls', () => {
+    const primerVotoDobleTroll = procesarVotoTiempo(
+      { raciones: 2, tiempoMedio: 20, tiempoDobleMedio: 0 },
+      4,
+      600, // referencia implícita = round(20 * 1.35) = 27 -> tope 3x = 81
+    );
+
+    expect(primerVotoDobleTroll.tramo).toBe('DOBLE');
+    expect(primerVotoDobleTroll.tiempoAceptado).toBe(81);
+    expect(primerVotoDobleTroll.fueRecortadoPorAntiTroll).toBe(true);
+  });
 });

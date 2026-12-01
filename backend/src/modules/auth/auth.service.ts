@@ -32,6 +32,17 @@ const PUBLIC_USER_SELECT = {
   fechaCreacion: true,
 } as const;
 
+const ME_USER_SELECT = {
+  ...PUBLIC_USER_SELECT,
+  peso: true,
+  fechaNacimiento: true,
+  sexo: true,
+  altura: true,
+  nivelActividad: true,
+  ritmoVarianzaPeso: true,
+  horarioSemanal: true,
+} as const;
+
 @Injectable()
 export class AuthService {
   private lastDevAdminToken: { token: string; expiresAt: number } | null = null;
@@ -83,6 +94,10 @@ export class AuthService {
       where: {
         OR: [{ correo: identificador }, { usuario: identificador }],
       },
+      select: {
+        ...ME_USER_SELECT,
+        contrasenaHash: true,
+      },
     });
 
     if (!userRecord?.contrasenaHash) {
@@ -107,16 +122,7 @@ export class AuthService {
   async getMe(userId: number) {
     const user = await this.prisma.usuario.findUnique({
       where: { id: userId },
-      select: {
-        ...PUBLIC_USER_SELECT,
-        peso: true,
-        fechaNacimiento: true,
-        sexo: true,
-        altura: true,
-        nivelActividad: true,
-        ritmoVarianzaPeso: true,
-        horarioSemanal: true,
-      },
+      select: ME_USER_SELECT,
     });
 
     if (!user) {
@@ -127,7 +133,7 @@ export class AuthService {
   }
 
   getLastDevAdminToken(): string | null {
-    if (process.env.NODE_ENV === 'production' || !this.lastDevAdminToken) {
+    if (process.env.NODE_ENV !== 'development' || !this.lastDevAdminToken) {
       return null;
     }
     if (Date.now() >= this.lastDevAdminToken.expiresAt) {
@@ -152,7 +158,7 @@ export class AuthService {
 
     const token = await this.jwtService.signAsync(payload);
 
-    if (process.env.NODE_ENV !== 'production' && user.esAdmin) {
+    if (process.env.NODE_ENV === 'development' && user.esAdmin) {
       this.lastDevAdminToken = {
         token,
         expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,

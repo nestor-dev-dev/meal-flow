@@ -6,8 +6,9 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
-import { UpdateProfileDto } from './dto/update-profile.dto.js';
+import { validarDietasCompatibles } from '../algorithm/engine/biometrics.engine.js';
 import { AddAlergiasGrupoDto } from './dto/add-alergias-grupo.dto.js';
+import { UpdateProfileDto } from './dto/update-profile.dto.js';
 
 const USER_PROFILE_SELECT = {
   id: true,
@@ -40,17 +41,34 @@ export class UsersService {
   constructor(private readonly prisma: PrismaService) {}
 
   async updateMe(userId: number, dto: UpdateProfileDto) {
-    const { fechaNacimiento, horarioSemanal, ...rest } = dto;
+    const { fechaNacimiento, horarioSemanal, nombre, dieta, ...rest } = dto;
+
+    let nombreLimpio: string | undefined;
+    if (nombre !== undefined) {
+      nombreLimpio = nombre.trim();
+      if (nombreLimpio.length === 0) {
+        throw new BadRequestException('El nombre no puede estar vacío.');
+      }
+    }
+
+    if (dieta !== undefined) {
+      const errorDieta = validarDietasCompatibles(dieta);
+      if (errorDieta) {
+        throw new BadRequestException(errorDieta);
+      }
+    }
 
     return this.prisma.usuario.update({
       where: { id: userId },
       data: {
         ...rest,
+        ...(nombreLimpio !== undefined && { nombre: nombreLimpio }),
+        ...(dieta !== undefined && { dieta }),
         ...(fechaNacimiento !== undefined && {
           fechaNacimiento: new Date(fechaNacimiento),
         }),
         ...(horarioSemanal !== undefined && {
-          horarioSemanal: horarioSemanal as Prisma.InputJsonValue,
+          horarioSemanal: horarioSemanal as unknown as Prisma.InputJsonValue,
         }),
       },
       select: USER_PROFILE_SELECT,
@@ -244,19 +262,20 @@ export class UsersService {
       );
     }
 
-    const targetSubIds = new Set<number>(subcategoryIds);
-
+    const filtrosSub: Prisma.SubCategoriaWhereInput[] = [];
     if (categoryIds.length > 0) {
-      const subs = await this.prisma.subCategoria.findMany({
-        where: { categoryId: { in: categoryIds } },
-        select: { id: true },
-      });
-      for (const s of subs) {
-        targetSubIds.add(s.id);
-      }
+      filtrosSub.push({ categoryId: { in: categoryIds } });
+    }
+    if (subcategoryIds.length > 0) {
+      filtrosSub.push({ id: { in: subcategoryIds } });
     }
 
-    const subIdsArray = Array.from(targetSubIds);
+    const subcategoriasValidas = await this.prisma.subCategoria.findMany({
+      where: { OR: filtrosSub },
+      select: { id: true },
+    });
+
+    const subIdsArray = subcategoriasValidas.map((s) => s.id);
     if (subIdsArray.length === 0) {
       throw new NotFoundException(
         'No se encontraron subcategorías válidas para los IDs indicados.',

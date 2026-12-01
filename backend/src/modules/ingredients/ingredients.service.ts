@@ -70,10 +70,27 @@ export class IngredientsService {
       throw new NotFoundException(`Categoría con ID ${id} no encontrada.`);
     }
 
+    const nombreLimpio = dto.name?.trim();
+    if (nombreLimpio !== undefined) {
+      const duplicada = await this.prisma.categoria.findFirst({
+        where: {
+          name: { equals: nombreLimpio, mode: 'insensitive' },
+          id: { not: id },
+        },
+        select: { id: true },
+      });
+
+      if (duplicada) {
+        throw new ConflictException(
+          `Ya existe otra categoría llamada "${nombreLimpio}".`,
+        );
+      }
+    }
+
     return this.prisma.categoria.update({
       where: { id },
       data: {
-        ...(dto.name !== undefined && { name: dto.name.trim() }),
+        ...(nombreLimpio !== undefined && { name: nombreLimpio }),
         ...(dto.examples !== undefined && { examples: dto.examples.trim() }),
       },
     });
@@ -305,6 +322,19 @@ export class IngredientsService {
 
   async create(dto: CreateIngredientDto) {
     const { secondarySubcategoryIds, ...data } = dto;
+    const nombreLimpio = data.name.trim();
+
+    const existente = await this.prisma.ingrediente.findFirst({
+      where: { name: { equals: nombreLimpio, mode: 'insensitive' } },
+      select: { id: true },
+    });
+
+    if (existente) {
+      throw new ConflictException(
+        `El ingrediente "${nombreLimpio}" ya existe en el catálogo.`,
+      );
+    }
+
     const secundariasUnicas = Array.from(
       new Set(
         (secondarySubcategoryIds ?? []).filter((id) => id !== dto.subcategoryId),
@@ -314,7 +344,7 @@ export class IngredientsService {
     return this.prisma.ingrediente.create({
       data: {
         ...data,
-        name: data.name.trim(),
+        name: nombreLimpio,
         ...(secundariasUnicas.length > 0 && {
           subcategoriasSecundarias: {
             create: secundariasUnicas.map((subcategoryId) => ({
@@ -344,6 +374,24 @@ export class IngredientsService {
     }
 
     const { secondarySubcategoryIds, ...data } = dto;
+    const nombreLimpio = data.name?.trim();
+
+    if (nombreLimpio !== undefined) {
+      const duplicado = await this.prisma.ingrediente.findFirst({
+        where: {
+          name: { equals: nombreLimpio, mode: 'insensitive' },
+          id: { not: id },
+        },
+        select: { id: true },
+      });
+
+      if (duplicado) {
+        throw new ConflictException(
+          `Ya existe otro ingrediente llamado "${nombreLimpio}".`,
+        );
+      }
+    }
+
     const primarySubId = data.subcategoryId ?? actual.subcategoryId;
 
     return this.prisma.$transaction(async (tx) => {
@@ -366,13 +414,21 @@ export class IngredientsService {
             })),
           });
         }
+      } else if (
+        data.subcategoryId !== undefined &&
+        data.subcategoryId !== actual.subcategoryId
+      ) {
+        // Evita que la nueva subcategoría principal quede también como secundaria
+        await tx.ingredienteSubcategoriaSecundaria.deleteMany({
+          where: { ingredientId: id, subcategoryId: primarySubId },
+        });
       }
 
       return tx.ingrediente.update({
         where: { id },
         data: {
           ...data,
-          ...(data.name !== undefined && { name: data.name.trim() }),
+          ...(nombreLimpio !== undefined && { name: nombreLimpio }),
         },
         include: {
           subcategoriasSecundarias: {
@@ -386,13 +442,30 @@ export class IngredientsService {
   }
 
   async remove(id: number) {
-    const existe = await this.prisma.ingrediente.findUnique({
+    const ingrediente = await this.prisma.ingrediente.findUnique({
       where: { id },
-      select: { id: true },
+      select: {
+        id: true,
+        _count: {
+          select: {
+            recetas: true,
+            usuariosNoPuedenTomar: true,
+            algoritmoUsuarios: true,
+          },
+        },
+      },
     });
 
-    if (!existe) {
+    if (!ingrediente) {
       throw new NotFoundException(`Ingrediente con ID ${id} no encontrado.`);
+    }
+
+    const { recetas, usuariosNoPuedenTomar, algoritmoUsuarios } =
+      ingrediente._count;
+    if (recetas > 0 || usuariosNoPuedenTomar > 0 || algoritmoUsuarios > 0) {
+      throw new ConflictException(
+        'No se puede eliminar el ingrediente porque está en uso en recetas, alergias o preferencias de usuarios.',
+      );
     }
 
     await this.prisma.ingrediente.delete({

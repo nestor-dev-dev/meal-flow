@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type { JwtPayload } from '../../common/interfaces/jwt-payload.interface.js';
-import { Prisma } from '../../generated/prisma/client.js';
+import { Prisma, UtensilioCocina } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import {
   AFINIDAD_DEFAULT,
@@ -215,7 +215,7 @@ export class RecipesService {
     let afinidadRecetas = new Map<number, number>();
     let afinidadIngredientes = new Map<number, number>();
     let dietasUsuario: Prisma.RecetaWhereInput[] = [];
-    let utensiliosUsuario: Set<string> | null = null;
+    let utensiliosFilter: Prisma.RecetaWhereInput | null = null;
 
     if (userId !== null) {
       const [usuario, alergias, guardadas, seguidos, algoRecetas, algoIngs] =
@@ -258,8 +258,14 @@ export class RecipesService {
 
       if (usuario) {
         dietasUsuario = buildStrictDietExcludeWhere(usuario.dieta);
-        if (usuario.utensiliosCocina.length > 0) {
-          utensiliosUsuario = new Set(usuario.utensiliosCocina);
+        const utensiliosUsuario = new Set(usuario.utensiliosCocina);
+        const utensiliosFaltantes = Object.values(UtensilioCocina).filter(
+          (u) => !utensiliosUsuario.has(u),
+        );
+        if (utensiliosFaltantes.length > 0) {
+          utensiliosFilter = {
+            NOT: { utensiliosCocina: { hasSome: utensiliosFaltantes } },
+          };
         }
       }
     }
@@ -268,6 +274,10 @@ export class RecipesService {
       { fechaBaja: null },
       ...dietasUsuario,
     ];
+
+    if (utensiliosFilter) {
+      andFilters.push(utensiliosFilter);
+    }
 
     if (alergiasIds.length > 0) {
       andFilters.push({
@@ -310,14 +320,8 @@ export class RecipesService {
       },
     });
 
-    const compatibles = utensiliosUsuario
-      ? candidatas.filter((r) =>
-          r.utensiliosCocina.every((u) => utensiliosUsuario!.has(u)),
-        )
-      : candidatas;
-
     const ahora = new Date();
-    const puntuadas = compatibles
+    const puntuadas = candidatas
       .map((r) => {
         const puntuacionesIng = r.ingredientes.map(
           (i) => afinidadIngredientes.get(i.ingredienteId) ?? AFINIDAD_DEFAULT,
@@ -437,7 +441,10 @@ export class RecipesService {
         where,
         skip,
         take: limit,
-        orderBy: [{ notaMedia: 'desc' }, { fechaCreacion: 'desc' }],
+        orderBy: [
+          { notaMedia: { sort: 'desc', nulls: 'last' } },
+          { fechaCreacion: 'desc' },
+        ],
         select: {
           id: true,
           nombre: true,
@@ -800,7 +807,7 @@ export class RecipesService {
         data: { notaMedia },
       });
 
-      // Solo actualiza afinidad si es nueva reseña o si cambia la estrella (evita farmeo al editar texto)
+      // Solo actualiza afinidad si cambia respecto a la referencia (evita farmeo y escrituras neutras 3★)
       const notaReferencia = previa?.nota ?? 3;
       if (dto.nota !== notaReferencia) {
         await this.aplicarEventoAfinidadTx(
@@ -853,94 +860,95 @@ export class RecipesService {
   }
 
   // ============================================================================
-  // VOTACIÓN ANTI-TROLLS DE TIEMPO REAL (ALGORITMO 7)
+  // VOTACIÓN ANTI-TROLLS DE TIEMPO REAL (ALGORITMO 7) + EVENTO COCINADA (ALG. 6)
   // ============================================================================
 
   async votarTiempo(recetaId: number, userId: number, dto: VoteTimeDto) {
-    const receta = await this.prisma.receta.findFirst({
-      where: { id: recetaId, fechaBaja: null },
-      select: {
-        id: true,
-        raciones: true,
-        sumaTiempos: true,
-        numVotosTiempo: true,
-        tiempoMedio: true,
-        sumaTiemposDobles: true,
-        numVotosTiempoDoble: true,
-        tiempoDobleMedio: true,
-      },
-    });
-
-    if (!receta) {
-      throw new NotFoundException(`Receta con ID ${recetaId} no encontrada.`);
-    }
-
-    const registroAlgo = await this.prisma.algoritmoReceta.findUnique({
-      where: { userId_recetaId: { userId, recetaId } },
-      select: { esVotadoTiempo: true },
-    });
-
-    if (registroAlgo?.esVotadoTiempo) {
-      throw new ConflictException('Ya votaste el tiempo de esta receta.');
-    }
-
-    const resultado = procesarVotoTiempo(
-      {
-        raciones: receta.raciones,
-        tiempoMedio: receta.tiempoMedio,
-        tiempoDobleMedio: receta.tiempoDobleMedio,
-      },
-      dto.racionesCocinadas,
-      dto.minutosReales,
-    );
-
     return this.prisma.$transaction(async (tx) => {
+      const receta = await tx.receta.findFirst({
+        where: { id: recetaId, fechaBaja: null },
+        select: {
+          id: true,
+          raciones: true,
+          sumaTiempos: true,
+          numVotosTiempo: true,
+          tiempoMedio: true,
+          sumaTiemposDobles: true,
+          numVotosTiempoDoble: true,
+          tiempoDobleMedio: true,
+        },
+      });
+
+      if (!receta) {
+        throw new NotFoundException(`Receta con ID ${recetaId} no encontrada.`);
+      }
+
+      const registroAlgo = await tx.algoritmoReceta.findUnique({
+        where: { userId_recetaId: { userId, recetaId } },
+        select: { esVotadoTiempo: true },
+      });
+
+      if (registroAlgo?.esVotadoTiempo) {
+        throw new ConflictException('Ya votaste el tiempo de esta receta.');
+      }
+
+      const resultado = procesarVotoTiempo(
+        {
+          raciones: receta.raciones,
+          tiempoMedio: receta.tiempoMedio,
+          tiempoDobleMedio: receta.tiempoDobleMedio,
+        },
+        dto.racionesCocinadas,
+        dto.minutosReales,
+      );
+
       let nuevoTiempoMedio = receta.tiempoMedio;
       let nuevoTiempoDobleMedio = receta.tiempoDobleMedio;
 
       if (resultado.tramo === 'SIMPLE') {
-        const nuevaSuma = receta.sumaTiempos + resultado.tiempoAceptado;
-        const nuevosVotos = receta.numVotosTiempo + 1;
-        if (nuevosVotos >= 3 || receta.numVotosTiempo === 0) {
-          nuevoTiempoMedio = Math.round(nuevaSuma / nuevosVotos);
-        }
-
-        await tx.receta.update({
+        const inc = await tx.receta.update({
           where: { id: recetaId },
           data: {
-            sumaTiempos: nuevaSuma,
-            numVotosTiempo: nuevosVotos,
-            tiempoMedio: nuevoTiempoMedio,
+            sumaTiempos: { increment: resultado.tiempoAceptado },
+            numVotosTiempo: { increment: 1 },
           },
+          select: { sumaTiempos: true, numVotosTiempo: true },
         });
+
+        if (inc.numVotosTiempo >= 3 || inc.numVotosTiempo === 1) {
+          nuevoTiempoMedio = Math.round(inc.sumaTiempos / inc.numVotosTiempo);
+          await tx.receta.update({
+            where: { id: recetaId },
+            data: { tiempoMedio: nuevoTiempoMedio },
+          });
+        }
       } else {
-        const nuevaSuma = receta.sumaTiemposDobles + resultado.tiempoAceptado;
-        const nuevosVotos = receta.numVotosTiempoDoble + 1;
-        if (nuevosVotos >= 3 || receta.numVotosTiempoDoble === 0) {
-          nuevoTiempoDobleMedio = Math.round(nuevaSuma / nuevosVotos);
-        }
-
-        await tx.receta.update({
+        const inc = await tx.receta.update({
           where: { id: recetaId },
           data: {
-            sumaTiemposDobles: nuevaSuma,
-            numVotosTiempoDoble: nuevosVotos,
-            tiempoDobleMedio: nuevoTiempoDobleMedio,
+            sumaTiemposDobles: { increment: resultado.tiempoAceptado },
+            numVotosTiempoDoble: { increment: 1 },
           },
+          select: { sumaTiemposDobles: true, numVotosTiempoDoble: true },
         });
+
+        if (inc.numVotosTiempoDoble >= 3 || inc.numVotosTiempoDoble === 1) {
+          nuevoTiempoDobleMedio = Math.round(
+            inc.sumaTiemposDobles / inc.numVotosTiempoDoble,
+          );
+          await tx.receta.update({
+            where: { id: recetaId },
+            data: { tiempoDobleMedio: nuevoTiempoDobleMedio },
+          });
+        }
       }
 
-      await tx.algoritmoReceta.upsert({
+      // Votar el tiempo real implica que el usuario cocinó la receta -> dispara afinidad COCINADA
+      await this.aplicarEventoAfinidadTx(tx, userId, recetaId, 'COCINADA');
+
+      await tx.algoritmoReceta.update({
         where: { userId_recetaId: { userId, recetaId } },
-        create: {
-          userId,
-          recetaId,
-          puntuacion: AFINIDAD_DEFAULT,
-          esVotadoTiempo: true,
-        },
-        update: {
-          esVotadoTiempo: true,
-        },
+        data: { esVotadoTiempo: true },
       });
 
       return {

@@ -22,7 +22,6 @@ export class PrismaExceptionFilter implements ExceptionFilter {
           statusCode: HttpStatus.CONFLICT,
           error: 'Conflict',
           message: 'Ya existe un registro con esos datos únicos.',
-          meta: exception.meta,
         });
         break;
       }
@@ -38,7 +37,8 @@ export class PrismaExceptionFilter implements ExceptionFilter {
         response.status(HttpStatus.BAD_REQUEST).json({
           statusCode: HttpStatus.BAD_REQUEST,
           error: 'Bad Request',
-          message: 'Referencia inválida: el registro relacionado no existe.',
+          message:
+            'Operación bloqueada por integridad referencial: el registro relacionado no existe o está en uso.',
         });
         break;
       }

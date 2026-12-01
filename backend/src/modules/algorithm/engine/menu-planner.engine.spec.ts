@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  Dieta,
   FrecuenciaCompra,
   NivelInteres,
   TipoComida,
@@ -7,6 +8,7 @@ import {
 } from '../../../generated/prisma/client.js';
 import { calcularObjetivosDiarios } from './biometrics.engine.js';
 import {
+  calcularErrorDia,
   planificarMenuEnMemoria,
   PoolRecetas,
   RecetaPool,
@@ -21,6 +23,7 @@ function crearRecetaMock(overrides: Partial<RecetaPool> = {}): RecetaPool {
     proteinas: 40,
     carbohidratos: 65,
     grasas: 15,
+    grasasSaturadas: 3,
     azucares: 3,
     fibra: 8,
     sodio: 400,
@@ -138,6 +141,108 @@ describe('menu-planner.engine (Algoritmo 3)', () => {
     expect(miercoles.origenTempId).toBe(lunes.tempId);
     // 300 g / 2 raciones * 4 racionesCocinar = 600 g (sin duplicar por el tupper)
     expect(plan.listaCompra.items[0].gramosNecesarios).toBe(600);
+  });
+
+  it('no mezcla POSTRE con PLATO_PRINCIPAL al buscar tupper y avisa si un día no cocinable no tiene plato base compatible', () => {
+    const pool: PoolRecetas = {
+      DESAYUNO: [],
+      PLATO_PRINCIPAL: [crearRecetaMock({ id: 10, tiempoMedio: 25 })],
+      PLATO_LIGERO: [],
+      POSTRE: [
+        crearRecetaMock({
+          id: 99,
+          nombre: 'Flan',
+          tipoPlato: TipoPlato.POSTRE,
+          tiempoMedio: 15,
+        }),
+      ],
+    };
+
+    const plan = planificarMenuEnMemoria({
+      pool,
+      objetivos,
+      horarioSemanal: {
+        lunes: {
+          puedeCocinar: true,
+          tiempoDisponible: 45,
+          comidas: [
+            {
+              tipoComida: TipoComida.COMIDA,
+              tipoPlato: TipoPlato.POSTRE,
+              numPers: 1,
+              requiereTupper: false,
+            },
+          ],
+        },
+        martes: {
+          puedeCocinar: false,
+          comidas: [
+            {
+              tipoComida: TipoComida.COMIDA,
+              tipoPlato: TipoPlato.PLATO_PRINCIPAL,
+              numPers: 1,
+              requiereTupper: false, // día no cocinable -> intenta buscar tupper salado
+            },
+          ],
+        },
+      },
+      tiempoMaxCocina: 45,
+      frecCompra: FrecuenciaCompra.SEMANAL,
+      fechaInicio: new Date('2026-12-07T00:00:00.000Z'),
+      interesEnAprender: NivelInteres.MEDIO,
+      esInvitado: false,
+    });
+
+    const martes = plan.casillas.find((c) => c.fecha === '2026-12-08')!;
+    expect(martes.origenTempId).toBeNull();
+    expect(martes.recetaId).toBe(10); // nunca se enlaza al postre id 99
+    expect(plan.avisos.some((a) => /no puedes cocinar/i.test(a))).toBe(true);
+  });
+
+  it('penaliza grasasG.min en dieta KETO y grasasSaturadasG.max en calcularErrorDia', () => {
+    const objKeto = calcularObjetivosDiarios({ dieta: [Dieta.KETO] });
+    const platoSinGrasa = crearRecetaMock({
+      calorias: 1950,
+      proteinas: 100,
+      carbohidratos: 20,
+      grasas: 20, // muy por debajo del mínimo keto (~144g)
+      grasasSaturadas: 5,
+      fibra: 30,
+      hierro: 12,
+    });
+    const platoKeto = crearRecetaMock({
+      calorias: 1950,
+      proteinas: 100,
+      carbohidratos: 20,
+      grasas: 155,
+      grasasSaturadas: 20,
+      fibra: 30,
+      hierro: 12,
+    });
+
+    const errorBajoEnGrasa = calcularErrorDia([platoSinGrasa], objKeto, true);
+    const errorKeto = calcularErrorDia([platoKeto], objKeto, true);
+    expect(errorBajoEnGrasa).toBeGreaterThan(errorKeto);
+
+    const objBajaGrasa = calcularObjetivosDiarios({
+      dieta: [Dieta.BAJA_EN_GRASA],
+    });
+    const saturadasAltas = crearRecetaMock({
+      calorias: 1950,
+      proteinas: 100,
+      carbohidratos: 260,
+      grasas: 35,
+      grasasSaturadas: 30, // supera tope (~13g)
+      fibra: 30,
+      hierro: 12,
+    });
+    const saturadasBajas = crearRecetaMock({
+      ...saturadasAltas,
+      grasasSaturadas: 5,
+    });
+    expect(
+      calcularErrorDia([saturadasAltas], objBajaGrasa, true),
+    ).toBeGreaterThan(calcularErrorDia([saturadasBajas], objBajaGrasa, true));
   });
 
   it('genera menú completo aunque solo haya 1 receta en la BD y 0 guardadas', () => {

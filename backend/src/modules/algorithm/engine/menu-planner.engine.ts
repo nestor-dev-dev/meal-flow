@@ -58,6 +58,7 @@ export interface RecetaNutricionInput {
   proteinas: number;
   carbohidratos: number;
   grasas: number;
+  grasasSaturadas?: number;
   azucares: number;
   fibra: number;
   sodio: number;
@@ -68,6 +69,7 @@ export interface RecetaPool extends RecetaNutricionInput {
   id: number;
   nombre: string;
   foto: string | null;
+  grasasSaturadas: number;
   raciones: number;
   tiempoMedio: number;
   tiempoDobleMedio: number;
@@ -179,6 +181,17 @@ export function bucketDeComida(
   return 'PLATO_PRINCIPAL';
 }
 
+function bucketsCompatiblesTupper(
+  origenBucket: BucketPool,
+  tupperBucket: BucketPool,
+): boolean {
+  if (tupperBucket === 'DESAYUNO') return origenBucket === 'DESAYUNO';
+  if (tupperBucket === 'POSTRE') return origenBucket === 'POSTRE';
+  return (
+    origenBucket === 'PLATO_PRINCIPAL' || origenBucket === 'PLATO_LIGERO'
+  );
+}
+
 export function normalizarHorarioSemanal(
   horario: HorarioSemanal | null | undefined,
   tiempoMaxCocina = 45,
@@ -286,6 +299,7 @@ export function calcularErrorDia(
   let prot = 0;
   let carb = 0;
   let gras = 0;
+  let sat = 0;
   let azuc = 0;
   let fibr = 0;
   let sodi = 0;
@@ -296,6 +310,7 @@ export function calcularErrorDia(
     prot += r.proteinas;
     carb += r.carbohidratos;
     gras += r.grasas;
+    sat += r.grasasSaturadas ?? 0;
     azuc += r.azucares;
     fibr += r.fibra;
     sodi += r.sodio;
@@ -309,6 +324,12 @@ export function calcularErrorDia(
   if (kcal > kcalObjetivo * 1.1) {
     error += ((kcal - kcalObjetivo * 1.1) / kcalObjetivo) * 100 * 2.0;
   }
+  if (rangos.proteinasG.max && prot > rangos.proteinasG.max) {
+    error +=
+      ((prot - rangos.proteinasG.max) / rangos.proteinasG.max) *
+      35 *
+      rangos.proteinasG.pesoPenalizacion;
+  }
   if (rangos.carbohidratosG.max && carb > rangos.carbohidratosG.max) {
     error +=
       ((carb - rangos.carbohidratosG.max) / rangos.carbohidratosG.max) *
@@ -320,6 +341,12 @@ export function calcularErrorDia(
       ((gras - rangos.grasasG.max) / rangos.grasasG.max) *
       40 *
       rangos.grasasG.pesoPenalizacion;
+  }
+  if (rangos.grasasSaturadasG?.max && sat > rangos.grasasSaturadasG.max) {
+    error +=
+      ((sat - rangos.grasasSaturadasG.max) / rangos.grasasSaturadasG.max) *
+      35 *
+      rangos.grasasSaturadasG.pesoPenalizacion;
   }
   if (rangos.azucaresG.max && azuc > rangos.azucaresG.max) {
     error +=
@@ -344,6 +371,18 @@ export function calcularErrorDia(
         ((rangos.proteinasG.min - prot) / rangos.proteinasG.min) *
         50 *
         rangos.proteinasG.pesoPenalizacion;
+    }
+    if (rangos.carbohidratosG.min && carb < rangos.carbohidratosG.min) {
+      error +=
+        ((rangos.carbohidratosG.min - carb) / rangos.carbohidratosG.min) *
+        35 *
+        rangos.carbohidratosG.pesoPenalizacion;
+    }
+    if (rangos.grasasG.min && gras < rangos.grasasG.min) {
+      error +=
+        ((rangos.grasasG.min - gras) / rangos.grasasG.min) *
+        40 *
+        rangos.grasasG.pesoPenalizacion;
     }
     if (rangos.fibraG.min && fibr < rangos.fibraG.min) {
       error +=
@@ -460,17 +499,22 @@ export function planificarMenuEnMemoria(
       const frescosSemana = new Set<number>();
       const slotsSemana: SlotTrabajo[] = [];
 
-      // Instanciar los 7 días de esta semana
+      // Instanciar los 7 días de esta semana (deduplicando tipoComida + tipoPlato por día)
       for (let d = 0; d < 7; d++) {
         const fechaDate = addDaysUtc(dia1, sem * 7 + d);
         const fechaIso = toIsoDay(fechaDate);
         const cfgDia = horario[getDiaKey(fechaDate)];
+        const clavesDia = new Set<string>();
 
         for (const comida of cfgDia.comidas) {
           if (comida.numPers <= 0) continue;
+          const clave = `${comida.tipoComida}_${comida.tipoPlato}`;
+          if (clavesDia.has(clave)) continue;
+          clavesDia.add(clave);
+
           const bucket = bucketDeComida(comida.tipoComida, comida.tipoPlato);
           slotsSemana.push({
-            tempId: `w${sem}_d${d}_${comida.tipoComida}_${comida.tipoPlato}`,
+            tempId: `w${sem}_d${d}_${clave}`,
             origenTempId: null,
             dayIndex: d,
             fecha: fechaIso,
@@ -480,7 +524,8 @@ export function planificarMenuEnMemoria(
             numPers: comida.numPers,
             puedeCocinar: cfgDia.puedeCocinar,
             tiempoDisponible: cfgDia.tiempoDisponible ?? input.tiempoMaxCocina,
-            requiereTupper: comida.requiereTupper,
+            // En un día no cocinable, cualquier comida requiere tupper de un día anterior
+            requiereTupper: comida.requiereTupper || !cfgDia.puedeCocinar,
             racionesCocinar: 0,
             receta: null,
             avisoCongelar: false,
@@ -515,29 +560,38 @@ export function planificarMenuEnMemoria(
           }
         }
 
-        const origenDayIndex = candidatosDia[0];
-        if (origenDayIndex === undefined) {
+        // Buscar el mejor día cocinable previo que tenga un plato base compatible
+        let origenDayIndex: number | undefined;
+        let slotOrigen: SlotTrabajo | undefined;
+
+        for (const candDay of candidatosDia) {
+          const posible =
+            slotsSemana.find(
+              (s) =>
+                s.dayIndex === candDay &&
+                !s.requiereTupper &&
+                s.bucket === tupper.bucket,
+            ) ??
+            slotsSemana.find(
+              (s) =>
+                s.dayIndex === candDay &&
+                !s.requiereTupper &&
+                bucketsCompatiblesTupper(s.bucket, tupper.bucket),
+            );
+
+          if (posible) {
+            origenDayIndex = candDay;
+            slotOrigen = posible;
+            break;
+          }
+        }
+
+        if (origenDayIndex === undefined || !slotOrigen) {
           tupper.requiereTupper = false;
           continue;
         }
 
         const diasConservacion = tupper.dayIndex - origenDayIndex;
-        const slotOrigen =
-          slotsSemana.find(
-            (s) =>
-              s.dayIndex === origenDayIndex &&
-              !s.requiereTupper &&
-              s.bucket === tupper.bucket,
-          ) ??
-          slotsSemana.find(
-            (s) => s.dayIndex === origenDayIndex && !s.requiereTupper,
-          );
-
-        if (!slotOrigen) {
-          tupper.requiereTupper = false;
-          continue;
-        }
-
         const tuppersYaVinculados = slotsSemana.filter(
           (s) => s.origenTempId === slotOrigen.tempId,
         );
@@ -573,6 +627,7 @@ export function planificarMenuEnMemoria(
         const listaBucket = poolBarajada[slotOrigen.bucket];
         if (listaBucket.length === 0) continue;
 
+        const recetaPreviaOrigen = slotOrigen.receta;
         const noUsadas = listaBucket.filter((r) => !usadosSemana.has(r.id));
         const baseCandidatas = noUsadas.length > 0 ? noUsadas : listaBucket;
 
@@ -606,6 +661,13 @@ export function planificarMenuEnMemoria(
           t.racionesCocinar = 0;
           t.avisoCongelar = t.dayIndex - origenDayIndex > elegida.maxNevera;
           t.bloqueada = true;
+        }
+
+        if (recetaPreviaOrigen && recetaPreviaOrigen.id !== elegida.id) {
+          const sigueEnUso = slotsSemana.some(
+            (s) => s.receta?.id === recetaPreviaOrigen.id,
+          );
+          if (!sigueEnUso) usadosSemana.delete(recetaPreviaOrigen.id);
         }
 
         usadosSemana.add(elegida.id);
@@ -661,12 +723,24 @@ export function planificarMenuEnMemoria(
           );
           if (compatiblesComida.length > 0) candidatas = compatiblesComida;
 
-          const cabenTiempo = candidatas.filter(
-            (r) =>
-              calcularTiempoInterpolado(r, slot.numPers) <=
-              slot.tiempoDisponible,
-          );
-          if (cabenTiempo.length > 0) candidatas = cabenTiempo;
+          if (!slot.puedeCocinar) {
+            // Día sin cocinado y sin plato base previo para tupper: priorizar platos sin cocción (0 min)
+            const sinCocinado = candidatas.filter((r) => r.tiempoMedio === 0);
+            if (sinCocinado.length > 0) {
+              candidatas = sinCocinado;
+            } else {
+              avisosIntento.add(
+                `El ${slot.fecha} no puedes cocinar y no hay plato compatible en días cocinables anteriores para generar tupper (${slot.tipoComida}). Revísalo en tu horario.`,
+              );
+            }
+          } else {
+            const cabenTiempo = candidatas.filter(
+              (r) =>
+                calcularTiempoInterpolado(r, slot.numPers) <=
+                slot.tiempoDisponible,
+            );
+            if (cabenTiempo.length > 0) candidatas = cabenTiempo;
+          }
 
           if (faltanGuardadas >= huecosRestantes && faltanGuardadas > 0) {
             const soloGuardadas = candidatas.filter((r) => r.esGuardada);
@@ -724,7 +798,11 @@ export function planificarMenuEnMemoria(
       for (let d1 = 0; d1 < 7; d1++) {
         if (errorDeDia(d1) <= 15) continue;
         const moviblesD1 = slotsSemana.filter(
-          (s) => s.dayIndex === d1 && !s.bloqueada && s.receta !== null,
+          (s) =>
+            s.dayIndex === d1 &&
+            !s.bloqueada &&
+            s.puedeCocinar &&
+            s.receta !== null,
         );
 
         for (const s1 of moviblesD1) {
@@ -733,12 +811,12 @@ export function planificarMenuEnMemoria(
               (s) =>
                 s.dayIndex === d2 &&
                 !s.bloqueada &&
+                s.puedeCocinar &&
                 s.receta !== null &&
                 s.bucket === s1.bucket,
             );
             if (!s2 || !s1.receta || !s2.receta) continue;
 
-            // Respetar tipoComida y tiempo disponible en ambos días
             const comidaValida =
               (s1.receta.tipoComida.length === 0 ||
                 s1.receta.tipoComida.includes(s2.tipoComida)) &&

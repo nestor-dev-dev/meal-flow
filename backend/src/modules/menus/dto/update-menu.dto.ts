@@ -1,5 +1,5 @@
 import { ApiPropertyOptional, PartialType } from '@nestjs/swagger';
-import { IsOptional } from 'class-validator';
+import { IsObject, IsOptional } from 'class-validator';
 import { CreateMenuDto } from './create-menu.dto.js';
 
 export class UpdateMenuDto extends PartialType(CreateMenuDto) {
@@ -8,5 +8,6 @@ export class UpdateMenuDto extends PartialType(CreateMenuDto) {
     example: { items: [] },
   })
   @IsOptional()
-  listaCompra?: unknown;
+  @IsObject()
+  listaCompra?: Record<string, unknown>;
 }
