@@ -14,11 +14,13 @@ function clamp(valor: number, min: number, max: number): number {
 
 /**
  * Actualiza la afinidad de una receta (rango 0..100).
+ * En RESENA usa delta respecto a `notaAnterior` (3 si es primera reseña) para evitar farmeo al editar.
  */
 export function calcularNuevaAfinidadReceta(
   notaActual: number = AFINIDAD_DEFAULT,
   evento: TipoEventoAfinidad,
   notaResena?: number,
+  notaAnterior?: number,
 ): number {
   let nueva = notaActual;
 
@@ -31,7 +33,9 @@ export function calcularNuevaAfinidadReceta(
       break;
     case 'RESENA': {
       const nota = clamp(notaResena ?? 3, 1, 5);
-      nueva = notaActual + (nota - 3) * 10;
+      const referencia =
+        notaAnterior !== undefined ? clamp(notaAnterior, 1, 5) : 3;
+      nueva = notaActual + (nota - referencia) * 10;
       break;
     }
     case 'REROLL':
@@ -53,6 +57,7 @@ export function calcularNuevaAfinidadIngrediente(
   notaActual: number = AFINIDAD_DEFAULT,
   evento: TipoEventoAfinidad,
   notaResena?: number,
+  notaAnterior?: number,
 ): number {
   let nueva = notaActual;
 
@@ -65,7 +70,9 @@ export function calcularNuevaAfinidadIngrediente(
       break;
     case 'RESENA': {
       const nota = clamp(notaResena ?? 3, 1, 5);
-      nueva = notaActual + (nota - 3) * 3;
+      const referencia =
+        notaAnterior !== undefined ? clamp(notaAnterior, 1, 5) : 3;
+      nueva = notaActual + (nota - referencia) * 3;
       break;
     }
     case 'REROLL':
@@ -118,7 +125,6 @@ export function calcularScoreFeed(input: FeedScoreInput): number {
   const afinidadPersonal = 0.6 * notaReceta + 0.4 * mediaIngredientes;
   const bonusCreadorSeguido = input.esCreadorSeguido ? 100 : 0;
 
-  // Popularidad: combina notaMedia (0..100) y log(numGuardados + 1)
   const notaNormalizada =
     input.notaMedia != null ? clamp((input.notaMedia / 5) * 100, 0, 100) : 60;
   const guardadosNormalizados = Math.min(
@@ -127,7 +133,6 @@ export function calcularScoreFeed(input: FeedScoreInput): number {
   );
   const popularidad = 0.6 * notaNormalizada + 0.4 * guardadosNormalizados;
 
-  // Frescura (decae suavemente en 30 días) + aleatoriedad controlada por sessionSeed
   const ahoraMs = (input.ahora ?? new Date()).getTime();
   const diasDesdeCreacion = Math.max(
     0,

@@ -165,7 +165,6 @@ export class PoolBuilderService {
       input.userId === null,
     );
 
-    // 1. Contar casillas semanales por bucket activo y mayor tiempoDisponible
     const casillasPorBucket: Record<BucketPool, number> = {
       DESAYUNO: 0,
       PLATO_PRINCIPAL: 0,
@@ -189,21 +188,31 @@ export class PoolBuilderService {
       (b) => casillasPorBucket[b] > 0,
     );
 
-    const utensiliosSet =
-      input.utensiliosCocina.length > 0
-        ? new Set(input.utensiliosCocina)
-        : null;
     const guardadasSet = new Set(input.guardadasIds);
 
-    // Filtros duros de seguridad (NUNCA se relajan)
+    // Filtros duros de seguridad (NUNCA se relajan) -> todos empujados a PostgreSQL SQL
     const filtrosSeguridad: Prisma.RecetaWhereInput[] = [
       { fechaBaja: null },
       ...buildStrictDietExcludeWhere(input.dieta),
     ];
+
     if (input.alergiasIds.length > 0) {
       filtrosSeguridad.push({
         ingredientes: { none: { ingredienteId: { in: input.alergiasIds } } },
       });
+    }
+
+    // utensilios_receta ⊆ utensilios_usuario <=> NOT (utensilios_receta && utensilios_faltantes)
+    if (input.utensiliosCocina.length > 0) {
+      const utensiliosUsuario = new Set(input.utensiliosCocina);
+      const utensiliosFaltantes = Object.values(UtensilioCocina).filter(
+        (u) => !utensiliosUsuario.has(u),
+      );
+      if (utensiliosFaltantes.length > 0) {
+        filtrosSeguridad.push({
+          NOT: { utensiliosCocina: { hasSome: utensiliosFaltantes } },
+        });
+      }
     }
 
     // Podas de techo por nutrientes críticos (80% del tope diario)
@@ -235,13 +244,6 @@ export class PoolBuilderService {
       });
     }
 
-    const filtrarUtensilios = (rows: RecetaDbRow[]) =>
-      utensiliosSet
-        ? rows.filter((r) =>
-            r.utensiliosCocina.every((u) => utensiliosSet.has(u)),
-          )
-        : rows;
-
     const pool: PoolRecetas = {
       DESAYUNO: [],
       PLATO_PRINCIPAL: [],
@@ -249,7 +251,6 @@ export class PoolBuilderService {
       POSTRE: [],
     };
 
-    // 2 y 3. Consultar todos los bloques activos en paralelo (Guardadas + Catálogo)
     await Promise.all(
       bucketsActivos.map(async (bucket) => {
         const totalPedir = Math.ceil(
@@ -294,18 +295,17 @@ export class PoolBuilderService {
             : Promise.resolve([] as RecetaDbRow[]),
         ]);
 
-        // 4. Deduplicar conservando esGuardada = true
         const mapa = new Map<number, RecetaPool>();
-        for (const r of filtrarUtensilios(rowsGuardadas)) {
+        for (const r of rowsGuardadas) {
           mapa.set(r.id, mapRecetaToPool(r, true));
         }
-        for (const r of filtrarUtensilios(rowsAzar)) {
+        for (const r of rowsAzar) {
           if (!mapa.has(r.id)) {
             mapa.set(r.id, mapRecetaToPool(r, guardadasSet.has(r.id)));
           }
         }
 
-        // 5. Consulta de RESCATE si faltan recetas para cubrir 1 semana
+        // Rescate 1: completar hasta cubrir 1 semana dentro de las podas
         if (mapa.size < casillasPorBucket[bucket]) {
           const excluidos = Array.from(mapa.keys());
           const rescate = await this.prisma.receta.findMany({
@@ -318,14 +318,14 @@ export class PoolBuilderService {
             take: casillasPorBucket[bucket] * 2,
             select: RECETA_POOL_SELECT,
           });
-          for (const r of filtrarUtensilios(rescate)) {
+          for (const r of rescate) {
             if (!mapa.has(r.id)) {
               mapa.set(r.id, mapRecetaToPool(r, guardadasSet.has(r.id)));
             }
           }
         }
 
-        // Segundo rescate relajando podas de techo si sigue en 0 (siempre manteniendo alergias/dieta/utensilios)
+        // Rescate 2: si sigue vacío, relaja podas de techo manteniendo SIEMPRE seguridad (alergias/dieta/utensilios)
         if (mapa.size === 0) {
           const rescateRelajado = await this.prisma.receta.findMany({
             where: {
@@ -334,7 +334,7 @@ export class PoolBuilderService {
             take: Math.max(5, casillasPorBucket[bucket]),
             select: RECETA_POOL_SELECT,
           });
-          for (const r of filtrarUtensilios(rescateRelajado)) {
+          for (const r of rescateRelajado) {
             if (!mapa.has(r.id)) {
               mapa.set(r.id, mapRecetaToPool(r, guardadasSet.has(r.id)));
             }
@@ -345,7 +345,6 @@ export class PoolBuilderService {
       }),
     );
 
-    // 6. Verificar que ningún tipo activo quede con 0 recetas compatibles
     const vacios = bucketsActivos.filter((b) => pool[b].length === 0);
     if (vacios.length > 0) {
       throw new BadRequestException(

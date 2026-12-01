@@ -7,10 +7,15 @@ import {
 } from './affinity.engine.js';
 
 describe('affinity.engine (Algoritmo 6)', () => {
-  it('actualiza afinidad de receta (0..100) y mantiene el suelo en 5 para ingredientes', () => {
+  it('actualiza afinidad de receta (0..100), aplica delta en reseñas editadas y mantiene suelo en 5 para ingredientes', () => {
     expect(calcularNuevaAfinidadReceta(60, 'GUARDAR')).toBe(68);
     expect(calcularNuevaAfinidadReceta(60, 'REROLL')).toBe(50);
     expect(calcularNuevaAfinidadReceta(10, 'DISLIKE')).toBe(0);
+
+    // Reseña inicial vs edición sin farmeo
+    expect(calcularNuevaAfinidadReceta(60, 'RESENA', 5)).toBe(80);
+    expect(calcularNuevaAfinidadReceta(80, 'RESENA', 5, 5)).toBe(80);
+    expect(calcularNuevaAfinidadReceta(80, 'RESENA', 2, 5)).toBe(50);
 
     // Suelo en 5: evita cero absorbente en ingredientes
     expect(calcularNuevaAfinidadIngrediente(5, 'DISLIKE')).toBe(5);

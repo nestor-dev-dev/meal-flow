@@ -18,6 +18,7 @@ import {
   GenerateMenuDto,
   PreviewMenuInvitadoDto,
 } from './dto/generate-menu.dto.js';
+import { AltaPuntualDto, RerollCasillaDto } from './dto/reroll-casilla.dto.js';
 import { UpdateCasillaDto } from './dto/update-casilla.dto.js';
 import { UpdateListaCompraItemDto } from './dto/update-lista-compra-item.dto.js';
 import { UpdateMenuDto } from './dto/update-menu.dto.js';
@@ -107,6 +108,24 @@ export class MenusController {
     return this.menusService.remove(id, user);
   }
 
+  @Post(':id/casillas/alta-puntual')
+  @ApiOperation({
+    summary:
+      'Alta puntual (botón "+"): añade una comida en día libre (cocinada ese día o como tupper del día cocinable anterior)',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'ID del menú',
+    schema: { type: 'integer', default: 1 },
+  })
+  altaPuntual(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: AltaPuntualDto,
+  ) {
+    return this.menusService.altaPuntual(id, user, dto);
+  }
+
   @Post(':id/casillas')
   @ApiOperation({
     summary: 'Añadir una casilla de comida (o tupper) a un menú',
@@ -122,6 +141,30 @@ export class MenusController {
     @Body() dto: CreateCasillaDto,
   ) {
     return this.menusService.addCasilla(id, user, dto);
+  }
+
+  @Post(':id/casillas/:casillaId/reroll')
+  @ApiOperation({
+    summary:
+      'Reroll de plato: sustituye receta (redirigiendo a origen si es tupper), actualiza tuppers en cascada, hace merge de listaCompra y penaliza en Algoritmo 6',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'ID del menú',
+    schema: { type: 'integer', default: 1 },
+  })
+  @ApiParam({
+    name: 'casillaId',
+    description: 'ID de la casilla',
+    schema: { type: 'integer', default: 1 },
+  })
+  rerollCasilla(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('casillaId', ParseIntPipe) casillaId: number,
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: RerollCasillaDto,
+  ) {
+    return this.menusService.rerollCasilla(id, casillaId, user, dto);
   }
 
   @Patch(':id/casillas/:casillaId')

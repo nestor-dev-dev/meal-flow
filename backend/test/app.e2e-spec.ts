@@ -6,12 +6,38 @@ import { AppModule } from '../src/app.module.js';
 import { PrismaExceptionFilter } from '../src/common/filters/prisma-exception.filter.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 
-describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
+function addDaysIso(base: Date, days: number): string {
+  const d = new Date(
+    Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate()),
+  );
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function getNextMondayUtc(): Date {
+  const now = new Date();
+  const hoy = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
+  );
+  const diff = (8 - hoy.getUTCDay()) % 7 || 7;
+  hoy.setUTCDate(hoy.getUTCDate() + diff);
+  return hoy;
+}
+
+describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus, Algorithm)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
 
   const runId = `${Date.now()}_${Math.floor(Math.random() * 1000)}`;
   const password = 'PasswordE2E123!';
+
+  // Fechas dinámicas (siempre a futuro -> la suite nunca caduca)
+  const nextMonday = getNextMondayUtc();
+  const lunesIso = addDaysIso(nextMonday, 0);
+  const martesIso = addDaysIso(nextMonday, 1);
+  const miercolesIso = addDaysIso(nextMonday, 2);
+  const domingoIso = addDaysIso(nextMonday, 6);
+  const fueraDeRangoIso = addDaysIso(nextMonday, 11);
 
   // Usuarios de prueba aislados
   let userToken = '';
@@ -50,7 +76,6 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
 
     prisma = app.get(PrismaService);
 
-    // 1. Crear usuario normal
     const userRes = await request(app.getHttpServer())
       .post('/auth/register')
       .send({
@@ -64,7 +89,6 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
     userToken = userRes.body.accessToken;
     userId = userRes.body.user.id;
 
-    // 2. Crear usuario admin y promocionarlo solo para la suite
     const adminReg = await request(app.getHttpServer())
       .post('/auth/register')
       .send({
@@ -82,7 +106,6 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
       data: { esAdmin: true },
     });
 
-    // Re-login para obtener JWT firmado con esAdmin: true
     const adminLogin = await request(app.getHttpServer())
       .post('/auth/login')
       .send({ identificador: adminEmail, contrasena: password })
@@ -92,12 +115,29 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
   });
 
   afterAll(async () => {
-    // Limpieza estricta en orden inverso de dependencias
     try {
+      const testUserIds = [userId, adminId].filter((id) => id > 0);
+      if (testUserIds.length > 0) {
+        await prisma.menu.deleteMany({
+          where: { userId: { in: testUserIds } },
+        });
+        await prisma.algoritmoReceta.deleteMany({
+          where: { userId: { in: testUserIds } },
+        });
+        await prisma.algoritmoIngrediente.deleteMany({
+          where: { userId: { in: testUserIds } },
+        });
+        await prisma.noPuedeTomar.deleteMany({
+          where: { userId: { in: testUserIds } },
+        });
+      }
       if (createdMenuIds.length > 0) {
         await prisma.menu.deleteMany({ where: { id: { in: createdMenuIds } } });
       }
       if (createdRecipeIds.length > 0) {
+        await prisma.algoritmoReceta.deleteMany({
+          where: { recetaId: { in: createdRecipeIds } },
+        });
         await prisma.casillaMenu.deleteMany({
           where: { recetaId: { in: createdRecipeIds } },
         });
@@ -115,6 +155,9 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
         });
       }
       if (createdIngredientIds.length > 0) {
+        await prisma.algoritmoIngrediente.deleteMany({
+          where: { ingredienteId: { in: createdIngredientIds } },
+        });
         await prisma.medicionAlternativa.deleteMany({
           where: { ingredientId: { in: createdIngredientIds } },
         });
@@ -140,11 +183,7 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
           where: { id: { in: createdSolicitudIds } },
         });
       }
-      const testUserIds = [userId, adminId].filter((id) => id > 0);
       if (testUserIds.length > 0) {
-        await prisma.noPuedeTomar.deleteMany({
-          where: { userId: { in: testUserIds } },
-        });
         await prisma.sigue.deleteMany({
           where: {
             OR: [
@@ -178,7 +217,7 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
         .send({
           identificador: userEmail,
           contrasena: password,
-          esAdmin: true, // campo prohibido
+          esAdmin: true,
         })
         .expect(400);
     });
@@ -256,7 +295,6 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
         .set('Authorization', `Bearer ${userToken}`)
         .expect(200);
 
-      // Segunda eliminación debe traducir P2025 -> 404
       await request(app.getHttpServer())
         .delete('/users/me/alergias/2297')
         .set('Authorization', `Bearer ${userToken}`)
@@ -264,39 +302,33 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
     });
 
     it('gestiona seguidores en transacción y diferencia perfil público (invitado vs. autenticado)', async () => {
-      // No puede seguirse a sí mismo
       await request(app.getHttpServer())
         .post(`/users/${userId}/seguir`)
         .set('Authorization', `Bearer ${userToken}`)
         .expect(400);
 
-      // Seguir al admin
       await request(app.getHttpServer())
         .post(`/users/${adminId}/seguir`)
         .set('Authorization', `Bearer ${userToken}`)
         .expect(201);
 
-      // Duplicado -> 409
       await request(app.getHttpServer())
         .post(`/users/${adminId}/seguir`)
         .set('Authorization', `Bearer ${userToken}`)
         .expect(409);
 
-      // Perfil público como invitado -> loSigo: false
       const publicGuest = await request(app.getHttpServer())
         .get(`/users/${adminUsername}`)
         .expect(200);
       expect(publicGuest.body.loSigo).toBe(false);
       expect(publicGuest.body.numSeguidores).toBe(1);
 
-      // Perfil público autenticado -> loSigo: true
       const publicAuth = await request(app.getHttpServer())
         .get(`/users/${adminUsername}`)
         .set('Authorization', `Bearer ${userToken}`)
         .expect(200);
       expect(publicAuth.body.loSigo).toBe(true);
 
-      // Dejar de seguir -> contadores vuelven a 0
       await request(app.getHttpServer())
         .delete(`/users/${adminId}/seguir`)
         .set('Authorization', `Bearer ${userToken}`)
@@ -375,26 +407,22 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
       ingId = ing.body.id;
       createdIngredientIds.push(ingId);
 
-      // No se puede asignar la principal como secundaria (400)
       await request(app.getHttpServer())
         .post(`/ingredients/${ingId}/subcategories/${subPrimaryId}`)
         .set('Authorization', `Bearer ${adminToken}`)
         .expect(400);
 
-      // Asignar secundaria válida
       await request(app.getHttpServer())
         .post(`/ingredients/${ingId}/subcategories/${subSecondaryId}`)
         .set('Authorization', `Bearer ${adminToken}`)
         .expect(201);
 
-      // El buscador encuentra el ingrediente por su subcategoría secundaria
       const search = await request(app.getHttpServer())
         .get(`/ingredients?subcategoryId=${subSecondaryId}`)
         .expect(200);
       expect(search.body.total).toBe(1);
       expect(search.body.items[0].id).toBe(ingId);
 
-      // Añadir, editar y verificar medición alternativa
       const med = await request(app.getHttpServer())
         .post(`/ingredients/${ingId}/mediciones`)
         .set('Authorization', `Bearer ${adminToken}`)
@@ -408,7 +436,6 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
         .send({ gramos: 150 })
         .expect(200);
 
-      // Integridad: no permite borrar categoría ni subcategoría mientras tengan el ingrediente (409)
       await request(app.getHttpServer())
         .delete(`/ingredients/subcategories/${subPrimaryId}`)
         .set('Authorization', `Bearer ${adminToken}`)
@@ -419,7 +446,6 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
         .set('Authorization', `Bearer ${adminToken}`)
         .expect(409);
 
-      // Borrado limpio en orden inverso
       await request(app.getHttpServer())
         .delete(`/ingredients/${ingId}/mediciones/${medicionId}`)
         .set('Authorization', `Bearer ${adminToken}`)
@@ -452,7 +478,6 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
     });
 
     it('gestiona solicitudes de ingredientes (suma +1 y rechaza si ya existe en BEDCA)', async () => {
-      // Ya existe en BEDCA -> 409
       await request(app.getHttpServer())
         .post('/ingredients/solicitudes')
         .set('Authorization', `Bearer ${userToken}`)
@@ -499,6 +524,8 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
           dificultad: 'FACIL',
           raciones: 2,
           tiempoEstimado: 25,
+          maxNevera: 4,
+          esCongelable: true,
           tipoPlato: 'PLATO_PRINCIPAL',
           tipoComida: ['COMIDA', 'CENA'],
           ingredientes: [
@@ -517,7 +544,6 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
       expect(kcal2Raciones).toBeGreaterThan(500);
       expect(res.body.puntuacionSalud).toBeGreaterThan(70);
 
-      // Cambiar a 4 raciones reduce calorías por ración exactamente a la mitad
       const updated = await request(app.getHttpServer())
         .patch(`/recipes/${activeRecipeId}`)
         .set('Authorization', `Bearer ${userToken}`)
@@ -526,7 +552,6 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
 
       expect(Number(updated.body.calorias)).toBeCloseTo(kcal2Raciones / 2, 1);
 
-      // Restaurar a 2 raciones para usarla en Menus
       await request(app.getHttpServer())
         .patch(`/recipes/${activeRecipeId}`)
         .set('Authorization', `Bearer ${userToken}`)
@@ -553,7 +578,6 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
         true,
       );
 
-      // Reseña 1 (nota 5) y Reseña 2 (nota 3) -> media 4
       const r1 = await request(app.getHttpServer())
         .post(`/recipes/${activeRecipeId}/resenas`)
         .set('Authorization', `Bearer ${userToken}`)
@@ -568,7 +592,6 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
         .expect(201);
       expect(r2.body.notaMedia).toBe(4);
 
-      // Borrar ambas reseñas -> notaMedia vuelve a null
       await request(app.getHttpServer())
         .delete(`/recipes/${activeRecipeId}/resenas`)
         .set('Authorization', `Bearer ${userToken}`)
@@ -587,7 +610,6 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
     });
 
     it('aplica permisos (403 a terceros) y oculta recetas tras borrado lógico (fechaBaja)', async () => {
-      // Receta creada por admin para probar que user normal no puede editarla ni borrarla
       const adminRecipe = await request(app.getHttpServer())
         .post('/recipes')
         .set('Authorization', `Bearer ${adminToken}`)
@@ -616,7 +638,6 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
         .set('Authorization', `Bearer ${userToken}`)
         .expect(403);
 
-      // El dueño sí puede darla de baja lógica -> GET devuelve 404
       await request(app.getHttpServer())
         .delete(`/recipes/${deletedRecipeId}`)
         .set('Authorization', `Bearer ${adminToken}`)
@@ -639,26 +660,24 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
         await request(app.getHttpServer())
           .post('/menus')
           .set('Authorization', `Bearer ${userToken}`)
-          .send({ fechaIni: '2026-12-20', fechaFin: '2026-12-14' })
+          .send({ fechaIni: domingoIso, fechaFin: lunesIso })
           .expect(400);
 
         const menu = await request(app.getHttpServer())
           .post('/menus')
           .set('Authorization', `Bearer ${userToken}`)
-          .send({ fechaIni: '2026-12-14', fechaFin: '2026-12-20' })
+          .send({ fechaIni: lunesIso, fechaFin: domingoIso })
           .expect(201);
 
         menuId = menu.body.id;
         createdMenuIds.push(menuId);
 
-        // Duplicado misma fechaIni -> 409
         await request(app.getHttpServer())
           .post('/menus')
           .set('Authorization', `Bearer ${userToken}`)
-          .send({ fechaIni: '2026-12-14', fechaFin: '2026-12-20' })
+          .send({ fechaIni: lunesIso, fechaFin: domingoIso })
           .expect(409);
 
-        // Admin puede ver el menú de otro usuario (200)
         await request(app.getHttpServer())
           .get(`/menus/${menuId}`)
           .set('Authorization', `Bearer ${adminToken}`)
@@ -666,12 +685,11 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
       });
 
       it('valida casillas (fuera de rango, receta dada de baja, tupper sobre tupper) y calcula listaCompra sin duplicar tuppers', async () => {
-        // Fecha fuera de rango -> 400
         await request(app.getHttpServer())
           .post(`/menus/${menuId}/casillas`)
           .set('Authorization', `Bearer ${userToken}`)
           .send({
-            fecha: '2026-12-25',
+            fecha: fueraDeRangoIso,
             tipoComida: 'COMIDA',
             tipoPlato: 'PLATO_PRINCIPAL',
             numPers: 1,
@@ -679,12 +697,11 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
           })
           .expect(400);
 
-        // Receta dada de baja lógica -> 400
         await request(app.getHttpServer())
           .post(`/menus/${menuId}/casillas`)
           .set('Authorization', `Bearer ${userToken}`)
           .send({
-            fecha: '2026-12-14',
+            fecha: lunesIso,
             tipoComida: 'COMIDA',
             tipoPlato: 'PLATO_PRINCIPAL',
             numPers: 1,
@@ -693,12 +710,11 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
           })
           .expect(400);
 
-        // Casilla lunes (cocina 2 raciones)
         const c1 = await request(app.getHttpServer())
           .post(`/menus/${menuId}/casillas`)
           .set('Authorization', `Bearer ${userToken}`)
           .send({
-            fecha: '2026-12-14',
+            fecha: lunesIso,
             tipoComida: 'COMIDA',
             tipoPlato: 'PLATO_PRINCIPAL',
             numPers: 1,
@@ -709,17 +725,16 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
           .expect(201);
         casillaCocinaId = c1.body.id;
 
-        // Casilla martes (tupper del lunes -> fuerza racionesCocinar=0)
         const c2 = await request(app.getHttpServer())
           .post(`/menus/${menuId}/casillas`)
           .set('Authorization', `Bearer ${userToken}`)
           .send({
-            fecha: '2026-12-15',
+            fecha: martesIso,
             tipoComida: 'COMIDA',
             tipoPlato: 'PLATO_PRINCIPAL',
             numPers: 1,
             puedeCocinar: false,
-            racionesCocinar: 2, // debe forzarse a 0
+            racionesCocinar: 2,
             casillaOrigenId: casillaCocinaId,
           })
           .expect(201);
@@ -727,12 +742,11 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
         expect(c2.body.racionesCocinar).toBe(0);
         expect(c2.body.recetaId).toBe(activeRecipeId);
 
-        // Tupper sobre tupper -> 400
         await request(app.getHttpServer())
           .post(`/menus/${menuId}/casillas`)
           .set('Authorization', `Bearer ${userToken}`)
           .send({
-            fecha: '2026-12-16',
+            fecha: miercolesIso,
             tipoComida: 'COMIDA',
             tipoPlato: 'PLATO_PRINCIPAL',
             numPers: 1,
@@ -741,7 +755,6 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
           })
           .expect(400);
 
-        // Lista de la compra: 2 raciones (NO suma el tupper)
         const lista = await request(app.getHttpServer())
           .post(`/menus/${menuId}/lista-compra`)
           .set('Authorization', `Bearer ${userToken}`)
@@ -753,7 +766,6 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
         );
         expect(pollo.gramos).toBe(300);
 
-        // Subir a 4 raciones -> los gramos se doblan a 600
         await request(app.getHttpServer())
           .patch(`/menus/${menuId}/casillas/${casillaCocinaId}`)
           .set('Authorization', `Bearer ${userToken}`)
@@ -770,11 +782,299 @@ describe('API E2E Suite (Auth, Users, Ingredients, Recipes, Menus)', () => {
         );
         expect(polloDoble.gramos).toBe(600);
 
-        // Borrar menú (borra casillas en cascada)
         await request(app.getHttpServer())
           .delete(`/menus/${menuId}`)
           .set('Authorization', `Bearer ${userToken}`)
           .expect(200);
+      });
+    });
+
+    // ========================================================================
+    // 6. FASE 5: MOTORES ALGORÍTMICOS (LOS 8 ALGORITMOS EN PRODUCCIÓN)
+    // ========================================================================
+    describe('6. Fase 5: Motores Algorítmicos', () => {
+      let segundaRecetaId = 0;
+      let menuGeneradoId = 0;
+
+      it('calcula objetivos biométricos en modo invitado y autenticado (Algoritmo 1)', async () => {
+        const preview = await request(app.getHttpServer())
+          .post('/algorithm/objetivos/preview')
+          .send({
+            peso: 80,
+            altura: 180,
+            fechaNacimiento: '2000-01-01',
+            sexo: 'HOMBRE',
+            nivelActividad: 'MODERADO',
+            objetivoCalorico: 'PERDER_PESO',
+            ritmoVarianzaPeso: 0.5,
+            dieta: ['ALTA_PROTEINA'],
+          })
+          .expect(201);
+
+        expect(preview.body.esPerfilEstandar).toBe(false);
+        expect(preview.body.kcalObjetivo).toBeGreaterThan(1800);
+
+        const authObj = await request(app.getHttpServer())
+          .get('/algorithm/objetivos')
+          .set('Authorization', `Bearer ${userToken}`)
+          .expect(200);
+
+        expect(authObj.body.kcalObjetivo).toBeGreaterThanOrEqual(1200);
+      });
+
+      it('expande alergias por subcategoría incluyendo trazas secundarias (Algoritmo 8)', async () => {
+        const res = await request(app.getHttpServer())
+          .post('/users/me/alergias/grupo')
+          .set('Authorization', `Bearer ${userToken}`)
+          .send({ subcategoryIds: [7] })
+          .expect(201);
+
+        expect(res.body.totalCoincidencias).toBeGreaterThan(5);
+        expect(
+          res.body.ingredientes.some((i: { id: number }) => i.id === 2562),
+        ).toBe(true);
+
+        await prisma.noPuedeTomar.deleteMany({ where: { userId } });
+      });
+
+      it('registra votación anti-trolls de tiempo y bloquea doble voto con 409 (Algoritmo 7)', async () => {
+        const voto1 = await request(app.getHttpServer())
+          .post(`/recipes/${activeRecipeId}/votar-tiempo`)
+          .set('Authorization', `Bearer ${userToken}`)
+          .send({ racionesCocinadas: 2, minutosReales: 30 })
+          .expect(201);
+
+        expect(voto1.body.tramo).toBe('SIMPLE');
+        expect(voto1.body.tiempoAceptado).toBe(30);
+
+        await request(app.getHttpServer())
+          .post(`/recipes/${activeRecipeId}/votar-tiempo`)
+          .set('Authorization', `Bearer ${userToken}`)
+          .send({ racionesCocinadas: 2, minutosReales: 28 })
+          .expect(409);
+      });
+
+      it('actualiza afinidad con dislike y ordena el feed con sessionSeed (Algoritmo 6)', async () => {
+        const r2 = await request(app.getHttpServer())
+          .post('/recipes')
+          .set('Authorization', `Bearer ${userToken}`)
+          .send({
+            nombre: `PastaPollo_${runId}`,
+            pasos: ['Cocer pasta', 'Mezclar'],
+            dificultad: 'FACIL',
+            raciones: 2,
+            tiempoEstimado: 20,
+            maxNevera: 4,
+            esCongelable: true,
+            tipoPlato: 'PLATO_PRINCIPAL',
+            tipoComida: ['COMIDA', 'CENA'],
+            ingredientes: [{ ingredienteId: 2297, cantidad: 250 }],
+          })
+          .expect(201);
+
+        segundaRecetaId = r2.body.id;
+        createdRecipeIds.push(segundaRecetaId);
+
+        // En el Bloque 4 el usuario ya guardó (+8) y valoró con 5★ (+20) activeRecipeId -> 88
+        const afinidadPrevia = await prisma.algoritmoReceta.findUnique({
+          where: { userId_recetaId: { userId, recetaId: activeRecipeId } },
+          select: { puntuacion: true },
+        });
+        expect(afinidadPrevia?.puntuacion).toBe(88);
+
+        const dislike = await request(app.getHttpServer())
+          .post(`/recipes/${activeRecipeId}/dislike`)
+          .set('Authorization', `Bearer ${userToken}`)
+          .expect(201);
+
+        expect(dislike.body.nuevaAfinidadReceta).toBe(63);
+
+        const feed = await request(app.getHttpServer())
+          .get('/recipes/feed?page=1&limit=30&seed=999111')
+          .set('Authorization', `Bearer ${userToken}`)
+          .expect(200);
+
+        expect(feed.body.seed).toBe(999111);
+        expect(Array.isArray(feed.body.items)).toBe(true);
+        expect(feed.body.items.length).toBeGreaterThanOrEqual(2);
+      });
+
+      it('genera preview invitado y menú en BD con tuppers, reroll (cascada + merge + afinidad) y alta puntual (ambas ramas)', async () => {
+        await request(app.getHttpServer())
+          .patch('/users/me')
+          .set('Authorization', `Bearer ${userToken}`)
+          .send({
+            horarioSemanal: {
+              lunes: {
+                puedeCocinar: true,
+                tiempoDisponible: 45,
+                comidas: [
+                  {
+                    tipoComida: 'COMIDA',
+                    tipoPlato: 'PLATO_PRINCIPAL',
+                    numPers: 1,
+                    requiereTupper: false,
+                  },
+                ],
+              },
+              martes: {
+                puedeCocinar: false,
+                comidas: [
+                  {
+                    tipoComida: 'COMIDA',
+                    tipoPlato: 'PLATO_PRINCIPAL',
+                    numPers: 1,
+                    requiereTupper: true,
+                  },
+                ],
+              },
+              miercoles: {
+                puedeCocinar: false,
+                comidas: [],
+              },
+            },
+          })
+          .expect(200);
+
+        // 1) Preview invitado stateless
+        const preview = await request(app.getHttpServer())
+          .post('/menus/preview')
+          .send({
+            fechaInicio: lunesIso,
+            horarioSemanal: {
+              lunes: {
+                puedeCocinar: true,
+                tiempoDisponible: 45,
+                comidas: [
+                  {
+                    tipoComida: 'COMIDA',
+                    tipoPlato: 'PLATO_PRINCIPAL',
+                    numPers: 1,
+                    requiereTupper: false,
+                  },
+                ],
+              },
+            },
+          })
+          .expect(201);
+
+        expect(preview.body.modo).toBe('PREVIEW_INVITADO');
+        expect(preview.body.casillas.length).toBe(1);
+
+        // 2) Generación completa en BD
+        const generado = await request(app.getHttpServer())
+          .post('/menus/generar')
+          .set('Authorization', `Bearer ${userToken}`)
+          .send({ fechaInicio: lunesIso })
+          .expect(201);
+
+        menuGeneradoId = generado.body.menu.id;
+        createdMenuIds.push(menuGeneradoId);
+
+        const casillas = generado.body.menu.casillas;
+        expect(casillas).toHaveLength(2);
+        const casillaLunes = casillas.find(
+          (c: { racionesCocinar: number }) => c.racionesCocinar === 2,
+        );
+        const casillaMartesTupper = casillas.find(
+          (c: { racionesCocinar: number }) => c.racionesCocinar === 0,
+        );
+        expect(casillaLunes).toBeDefined();
+        expect(casillaMartesTupper).toBeDefined();
+        expect(casillaMartesTupper.casillaOrigenId).toBe(casillaLunes.id);
+
+        // Marcar despensa en un ingrediente antes del reroll para verificar merge de listaCompra
+        await request(app.getHttpServer())
+          .patch(`/menus/${menuGeneradoId}/lista-compra/items/2297`)
+          .set('Authorization', `Bearer ${userToken}`)
+          .send({ gramosEnCasa: 50 })
+          .expect(200);
+
+        // 3) Reroll sobre el tupper del martes -> redirige al lunes, actualiza cascada y penaliza receta vieja (-10)
+        const recetaAntesReroll = casillaLunes.recetaId;
+        const afinidadAntesReroll = await prisma.algoritmoReceta.findUnique({
+          where: {
+            userId_recetaId: { userId, recetaId: recetaAntesReroll },
+          },
+          select: { puntuacion: true },
+        });
+        const puntuacionBaseReroll = afinidadAntesReroll?.puntuacion ?? 60;
+
+        const reroll = await request(app.getHttpServer())
+          .post(
+            `/menus/${menuGeneradoId}/casillas/${casillaMartesTupper.id}/reroll`,
+          )
+          .set('Authorization', `Bearer ${userToken}`)
+          .send({})
+          .expect(201);
+
+        expect(reroll.body.casillaActualizadaId).toBe(casillaLunes.id);
+        expect(reroll.body.redirigidaDesdeCasillaId).toBe(
+          casillaMartesTupper.id,
+        );
+        expect(reroll.body.tuppersActualizados).toBe(1);
+        expect(reroll.body.recetaNueva.id).not.toBe(recetaAntesReroll);
+
+        // Verificar persistencia real en BD (origen + tupper + penalización exacta -10 + merge despensa)
+        const [origenDb, tupperDb, afinidadVieja] = await Promise.all([
+          prisma.casillaMenu.findUnique({ where: { id: casillaLunes.id } }),
+          prisma.casillaMenu.findUnique({
+            where: { id: casillaMartesTupper.id },
+          }),
+          prisma.algoritmoReceta.findUnique({
+            where: {
+              userId_recetaId: { userId, recetaId: recetaAntesReroll },
+            },
+          }),
+        ]);
+        expect(origenDb?.recetaId).toBe(reroll.body.recetaNueva.id);
+        expect(tupperDb?.recetaId).toBe(reroll.body.recetaNueva.id);
+        expect(afinidadVieja?.puntuacion).toBe(
+          Math.max(0, puntuacionBaseReroll - 10),
+        );
+
+        const polloMerge = reroll.body.listaCompra.items.find(
+          (i: { ingredienteId: number }) => i.ingredienteId === 2297,
+        );
+        if (polloMerge) {
+          expect(polloMerge.gramosEnCasa).toBe(50);
+        }
+
+        // 4A) Alta puntual ("+") el miércoles (día NO cocinable) -> ASIGNADA_COMO_TUPPER del lunes
+        const altaTupper = await request(app.getHttpServer())
+          .post(`/menus/${menuGeneradoId}/casillas/alta-puntual`)
+          .set('Authorization', `Bearer ${userToken}`)
+          .send({
+            fecha: miercolesIso,
+            tipoComida: 'CENA',
+            tipoPlato: 'PLATO_PRINCIPAL',
+            numPers: 1,
+          })
+          .expect(201);
+
+        expect(altaTupper.body.modalidad).toBe('ASIGNADA_COMO_TUPPER');
+        expect(altaTupper.body.casillaOrigenId).toBe(casillaLunes.id);
+        expect(altaTupper.body.casilla.racionesCocinar).toBe(0);
+
+        const origenTrasAlta = await prisma.casillaMenu.findUnique({
+          where: { id: casillaLunes.id },
+        });
+        expect(origenTrasAlta?.racionesCocinar).toBe(3);
+
+        // 4B) Alta puntual ("+") el lunes cena (día SÍ cocinable) -> COCINADA_EN_EL_DIA
+        const altaCocinada = await request(app.getHttpServer())
+          .post(`/menus/${menuGeneradoId}/casillas/alta-puntual`)
+          .set('Authorization', `Bearer ${userToken}`)
+          .send({
+            fecha: lunesIso,
+            tipoComida: 'CENA',
+            tipoPlato: 'PLATO_PRINCIPAL',
+            numPers: 2,
+          })
+          .expect(201);
+
+        expect(altaCocinada.body.modalidad).toBe('COCINADA_EN_EL_DIA');
+        expect(altaCocinada.body.casilla.racionesCocinar).toBe(2);
       });
     });
   });

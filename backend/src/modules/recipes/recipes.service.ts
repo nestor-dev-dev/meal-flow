@@ -53,6 +53,7 @@ export class RecipesService {
     recetaId: number,
     evento: TipoEventoAfinidad,
     notaResena?: number,
+    notaAnterior?: number,
   ) {
     const [actualReceta, ingredientesReceta] = await Promise.all([
       tx.algoritmoReceta.findUnique({
@@ -69,6 +70,7 @@ export class RecipesService {
       actualReceta?.puntuacion ?? AFINIDAD_DEFAULT,
       evento,
       notaResena,
+      notaAnterior,
     );
 
     await tx.algoritmoReceta.upsert({
@@ -92,6 +94,7 @@ export class RecipesService {
           mapaActual.get(ingId) ?? AFINIDAD_DEFAULT,
           evento,
           notaResena,
+          notaAnterior,
         );
         await tx.algoritmoIngrediente.upsert({
           where: { userId_ingredienteId: { userId, ingredienteId: ingId } },
@@ -272,7 +275,6 @@ export class RecipesService {
       });
     }
 
-    // El feed muestra exclusivamente recetas NO guardadas previamente
     if (guardadasIds.length > 0) {
       andFilters.push({ id: { notIn: guardadasIds } });
     }
@@ -308,7 +310,6 @@ export class RecipesService {
       },
     });
 
-    // Filtro estricto de utensilios: utensilios_receta ⊆ utensilios_usuario
     const compatibles = utensiliosUsuario
       ? candidatas.filter((r) =>
           r.utensiliosCocina.every((u) => utensiliosUsuario!.has(u)),
@@ -731,7 +732,7 @@ export class RecipesService {
   }
 
   // ============================================================================
-  // RESEÑAS (CON RECÁLCULO AUTOMÁTICO DE notaMedia + AFINIDAD)
+  // RESEÑAS (CON RECÁLCULO AUTOMÁTICO DE notaMedia + AFINIDAD SIN FARMEO)
   // ============================================================================
 
   async getResenas(recetaId: number) {
@@ -766,6 +767,11 @@ export class RecipesService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      const previa = await tx.resena.findUnique({
+        where: { recetaId_userId: { recetaId, userId } },
+        select: { nota: true },
+      });
+
       const resena = await tx.resena.upsert({
         where: { recetaId_userId: { recetaId, userId } },
         create: {
@@ -794,13 +800,18 @@ export class RecipesService {
         data: { notaMedia },
       });
 
-      await this.aplicarEventoAfinidadTx(
-        tx,
-        userId,
-        recetaId,
-        'RESENA',
-        dto.nota,
-      );
+      // Solo actualiza afinidad si es nueva reseña o si cambia la estrella (evita farmeo al editar texto)
+      const notaReferencia = previa?.nota ?? 3;
+      if (dto.nota !== notaReferencia) {
+        await this.aplicarEventoAfinidadTx(
+          tx,
+          userId,
+          recetaId,
+          'RESENA',
+          dto.nota,
+          previa?.nota,
+        );
+      }
 
       return { resena, notaMedia };
     });

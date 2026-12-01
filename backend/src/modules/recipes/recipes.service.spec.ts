@@ -76,7 +76,7 @@ describe('RecipesService', () => {
       },
       resena: {
         findMany: vi.fn(),
-        findUnique: vi.fn(),
+        findUnique: vi.fn().mockResolvedValue(null),
         upsert: vi.fn(),
         delete: vi.fn(),
         aggregate: vi.fn(),
@@ -278,6 +278,22 @@ describe('RecipesService', () => {
       const res = await service.upsertResena(1, 2, { nota: 4 });
       expect(res.notaMedia).toBe(4.33);
       expect(prisma.algoritmoReceta.upsert).toHaveBeenCalledTimes(1);
+    });
+
+    it('upsertResena no modifica afinidad si solo se edita el texto manteniendo la misma nota', async () => {
+      prisma.receta.findFirst.mockResolvedValue({ id: 1 });
+      prisma.$transaction.mockImplementation(async (cb) => cb(prisma));
+      prisma.resena.findUnique.mockResolvedValue({ nota: 5 });
+      prisma.resena.upsert.mockResolvedValue({
+        recetaId: 1,
+        userId: 2,
+        nota: 5,
+      });
+      prisma.resena.aggregate.mockResolvedValue({ _avg: { nota: 5 } });
+      prisma.receta.update.mockResolvedValue({});
+
+      await service.upsertResena(1, 2, { nota: 5, descripcion: 'Corregido' });
+      expect(prisma.algoritmoReceta.upsert).not.toHaveBeenCalled();
     });
 
     it('removeResena pone notaMedia en null cuando se borra la última reseña', async () => {

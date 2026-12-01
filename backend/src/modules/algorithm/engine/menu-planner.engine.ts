@@ -53,10 +53,7 @@ export interface IngredientePool {
   medicionesAlternativas: MedicionAlternativaInput[];
 }
 
-export interface RecetaPool {
-  id: number;
-  nombre: string;
-  foto: string | null;
+export interface RecetaNutricionInput {
   calorias: number;
   proteinas: number;
   carbohidratos: number;
@@ -65,6 +62,12 @@ export interface RecetaPool {
   fibra: number;
   sodio: number;
   hierro: number;
+}
+
+export interface RecetaPool extends RecetaNutricionInput {
+  id: number;
+  nombre: string;
+  foto: string | null;
   raciones: number;
   tiempoMedio: number;
   tiempoDobleMedio: number;
@@ -136,7 +139,7 @@ const DIAS_POR_UTCDAY: DiaSemanaKey[] = [
 
 // Categorías BEDCA consideradas frescos/perecederos para Desperdicio Cero
 // 1: Carnes, 2: Pescados, 3: Huevos y lácteos, 4: Vegetales
-const CATEGORIAS_FRESCOS = new Set([1, 2, 3, 4]);
+export const CATEGORIAS_FRESCOS = new Set([1, 2, 3, 4]);
 
 const PORCENTAJE_GUARDADAS: Record<NivelInteres, number> = {
   NULO: 1.0,
@@ -196,7 +199,6 @@ export function normalizarHorarioSemanal(
       (d) => d && (d.puedeCocinar || (d.comidas && d.comidas.length > 0)),
     );
 
-  // Si no tiene horario configurado, plantilla estándar L-D comida + cena para 1 persona
   if (!tieneAlgunDia) {
     const estandar = {} as Record<DiaSemanaKey, DiaHorario>;
     for (const dia of dias) {
@@ -275,8 +277,8 @@ interface SlotTrabajo {
   bloqueada: boolean;
 }
 
-function calcularErrorDia(
-  recetasDia: RecetaPool[],
+export function calcularErrorDia(
+  recetasDia: RecetaNutricionInput[],
   objetivos: ObjetivosNutricionalesDiarios,
   evaluarMinimos: boolean,
 ): number {
@@ -376,13 +378,14 @@ function bonusAfinidadReceta(
       : AFINIDAD_DEFAULT;
   const notaPublica = receta.notaMedia != null ? receta.notaMedia * 20 : 60;
 
-  // Escala suave (0..15 puntos de descuento al error)
   const afinidadGlobal = 0.5 * notaReceta + 0.3 * mediaIng + 0.2 * notaPublica;
   return ((afinidadGlobal - 50) / 50) * 10;
 }
 
-function extraerFrescosIds(receta: RecetaPool): number[] {
-  return receta.ingredientes
+export function extraerFrescosIds(
+  ingredientes: { ingredienteId: number; categoriaId: number }[],
+): number[] {
+  return ingredientes
     .filter((i) => CATEGORIAS_FRESCOS.has(i.categoriaId))
     .map((i) => i.ingredienteId);
 }
@@ -514,7 +517,6 @@ export function planificarMenuEnMemoria(
 
         const origenDayIndex = candidatosDia[0];
         if (origenDayIndex === undefined) {
-          // No hay día anterior cocinable en la semana: se rellena como plato normal
           tupper.requiereTupper = false;
           continue;
         }
@@ -536,14 +538,22 @@ export function planificarMenuEnMemoria(
           continue;
         }
 
+        const tuppersYaVinculados = slotsSemana.filter(
+          (s) => s.origenTempId === slotOrigen.tempId,
+        );
         const racionesNuevasOrigen =
-          (slotOrigen.receta ? slotOrigen.racionesCocinar : slotOrigen.numPers) +
+          slotOrigen.numPers +
+          tuppersYaVinculados.reduce((acc, t) => acc + t.numPers, 0) +
           tupper.numPers;
+        const maxDiasGrupo = Math.max(
+          diasConservacion,
+          ...tuppersYaVinculados.map((t) => t.dayIndex - origenDayIndex),
+        );
 
-        // ¿El origen ya tiene receta válida que aguanta y cabe en tiempo?
+        // ¿El origen ya tiene receta válida que aguanta todo el grupo y cabe en tiempo?
         if (
           slotOrigen.receta &&
-          (slotOrigen.receta.maxNevera >= diasConservacion ||
+          (slotOrigen.receta.maxNevera >= maxDiasGrupo ||
             slotOrigen.receta.esCongelable) &&
           calcularTiempoInterpolado(slotOrigen.receta, racionesNuevasOrigen) <=
             slotOrigen.tiempoDisponible
@@ -559,7 +569,7 @@ export function planificarMenuEnMemoria(
           continue;
         }
 
-        // Elegir nueva receta para el origen + tupper
+        // Elegir nueva receta compatible con el origen + TODOS sus tuppers vinculados + el nuevo
         const listaBucket = poolBarajada[slotOrigen.bucket];
         if (listaBucket.length === 0) continue;
 
@@ -568,7 +578,7 @@ export function planificarMenuEnMemoria(
 
         const cumplenConservacion = baseCandidatas.filter(
           (r) =>
-            (r.maxNevera >= diasConservacion || r.esCongelable) &&
+            (r.maxNevera >= maxDiasGrupo || r.esCongelable) &&
             calcularTiempoInterpolado(r, racionesNuevasOrigen) <=
               slotOrigen.tiempoDisponible,
         );
@@ -577,27 +587,31 @@ export function planificarMenuEnMemoria(
         if (cumplenConservacion.length > 0) {
           elegida = cumplenConservacion[0];
         } else {
-          // Respaldo del Diagrama 3: mayor maxNevera y aviso al usuario
           elegida = [...baseCandidatas].sort(
             (a, b) => b.maxNevera - a.maxNevera,
           )[0];
           avisosIntento.add(
-            `El tupper del ${tupper.fecha} supera la conservación recomendada (${diasConservacion} días). Revisa si conviene congelarlo o cocinar un día más cerca.`,
+            `El tupper del ${tupper.fecha} supera la conservación recomendada (${maxDiasGrupo} días). Revisa si conviene congelarlo o cocinar un día más cerca.`,
           );
         }
 
         slotOrigen.receta = elegida;
-        slotOrigen.racionesCocinar = slotOrigen.numPers + tupper.numPers;
+        slotOrigen.racionesCocinar = racionesNuevasOrigen;
         slotOrigen.bloqueada = true;
 
-        tupper.receta = elegida;
-        tupper.origenTempId = slotOrigen.tempId;
-        tupper.racionesCocinar = 0;
-        tupper.avisoCongelar = diasConservacion > elegida.maxNevera;
-        tupper.bloqueada = true;
+        // Mantener sincronizados TODOS los tuppers del grupo (evita tuppers huérfanos)
+        for (const t of [...tuppersYaVinculados, tupper]) {
+          t.receta = elegida;
+          t.origenTempId = slotOrigen.tempId;
+          t.racionesCocinar = 0;
+          t.avisoCongelar = t.dayIndex - origenDayIndex > elegida.maxNevera;
+          t.bloqueada = true;
+        }
 
         usadosSemana.add(elegida.id);
-        for (const f of extraerFrescosIds(elegida)) frescosSemana.add(f);
+        for (const f of extraerFrescosIds(elegida.ingredientes)) {
+          frescosSemana.add(f);
+        }
       }
 
       // ----------------------------------------------------------------------
@@ -626,7 +640,6 @@ export function planificarMenuEnMemoria(
             .filter((s) => s.dayIndex === d && s.receta !== null)
             .map((s) => s.receta!);
 
-          // Control de % mínimo de guardadas (solo si quedan guardadas en la Pool)
           const guardadasAsignadas = slotsSemana.filter(
             (s) => s.receta?.esGuardada,
           ).length;
@@ -640,6 +653,13 @@ export function planificarMenuEnMemoria(
 
           let candidatas = listaBucket.filter((r) => !usadosSemana.has(r.id));
           if (candidatas.length === 0) candidatas = listaBucket;
+
+          const compatiblesComida = candidatas.filter(
+            (r) =>
+              r.tipoComida.length === 0 ||
+              r.tipoComida.includes(slot.tipoComida),
+          );
+          if (compatiblesComida.length > 0) candidatas = compatiblesComida;
 
           const cabenTiempo = candidatas.filter(
             (r) =>
@@ -665,8 +685,7 @@ export function planificarMenuEnMemoria(
               esUltimaComidaDia,
             );
 
-            // Bonus Desperdicio Cero (frescos compartidos con la semana)
-            const frescosCand = extraerFrescosIds(cand);
+            const frescosCand = extraerFrescosIds(cand.ingredientes);
             const frescosCompartidos = frescosCand.filter((id) =>
               frescosSemana.has(id),
             ).length;
@@ -684,7 +703,9 @@ export function planificarMenuEnMemoria(
           slot.receta = ganadora;
           slot.racionesCocinar = slot.numPers;
           usadosSemana.add(ganadora.id);
-          for (const f of extraerFrescosIds(ganadora)) frescosSemana.add(f);
+          for (const f of extraerFrescosIds(ganadora.ingredientes)) {
+            frescosSemana.add(f);
+          }
         }
       }
 
@@ -717,7 +738,14 @@ export function planificarMenuEnMemoria(
             );
             if (!s2 || !s1.receta || !s2.receta) continue;
 
-            // Verificar que ambas quepan en el tiempo del otro día
+            // Respetar tipoComida y tiempo disponible en ambos días
+            const comidaValida =
+              (s1.receta.tipoComida.length === 0 ||
+                s1.receta.tipoComida.includes(s2.tipoComida)) &&
+              (s2.receta.tipoComida.length === 0 ||
+                s2.receta.tipoComida.includes(s1.tipoComida));
+            if (!comidaValida) continue;
+
             if (
               calcularTiempoInterpolado(s1.receta, s2.numPers) >
                 s2.tiempoDisponible ||
@@ -734,7 +762,6 @@ export function planificarMenuEnMemoria(
             const errorDespues = errorDeDia(d1) + errorDeDia(d2);
 
             if (errorDespues >= errorAntes) {
-              // Revertir si no mejora
               s2.receta = s1.receta;
               s1.receta = tmp;
             }

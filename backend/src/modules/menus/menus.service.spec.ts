@@ -14,17 +14,46 @@ const OWNER = { sub: 2, usuario: 'demo', correo: 'd@e.com', esAdmin: false };
 const OTHER = { sub: 9, usuario: 'otro', correo: 'o@e.com', esAdmin: false };
 const ADMIN = { sub: 1, usuario: 'admin', correo: 'a@e.com', esAdmin: true };
 
+function addDaysUtc(base: Date, days: number): Date {
+  const d = new Date(
+    Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate()),
+  );
+  d.setUTCDate(d.getUTCDate() + days);
+  return d;
+}
+
+function getNextMondayUtc(): Date {
+  const hoy = addDaysUtc(new Date(), 0);
+  const diff = (8 - hoy.getUTCDay()) % 7 || 7;
+  return addDaysUtc(hoy, diff);
+}
+
+const NEXT_MONDAY = getNextMondayUtc();
+const NEXT_SUNDAY = addDaysUtc(NEXT_MONDAY, 6);
+
 const BASE_MENU = {
   id: 1,
   userId: 2,
-  fechaIni: new Date('2026-12-07T00:00:00.000Z'),
-  fechaFin: new Date('2026-12-13T00:00:00.000Z'),
+  fechaIni: NEXT_MONDAY,
+  fechaFin: NEXT_SUNDAY,
   listaCompra: null,
 };
 
 describe('MenusService', () => {
   let service: MenusService;
   let prisma: {
+    usuario: { findUnique: ReturnType<typeof vi.fn> };
+    noPuedeTomar: { findMany: ReturnType<typeof vi.fn> };
+    algoritmoReceta: {
+      findMany: ReturnType<typeof vi.fn>;
+      findUnique: ReturnType<typeof vi.fn>;
+      upsert: ReturnType<typeof vi.fn>;
+    };
+    algoritmoIngrediente: {
+      findMany: ReturnType<typeof vi.fn>;
+      upsert: ReturnType<typeof vi.fn>;
+    };
+    recetaIngrediente: { findMany: ReturnType<typeof vi.fn> };
     menu: {
       findMany: ReturnType<typeof vi.fn>;
       findUnique: ReturnType<typeof vi.fn>;
@@ -38,19 +67,34 @@ describe('MenusService', () => {
       findMany: ReturnType<typeof vi.fn>;
       create: ReturnType<typeof vi.fn>;
       update: ReturnType<typeof vi.fn>;
+      updateMany: ReturnType<typeof vi.fn>;
       delete: ReturnType<typeof vi.fn>;
     };
     receta: {
       findFirst: ReturnType<typeof vi.fn>;
+      findMany: ReturnType<typeof vi.fn>;
     };
     medicionAlternativa: {
       findMany: ReturnType<typeof vi.fn>;
     };
+    $transaction: ReturnType<typeof vi.fn>;
   };
   let poolBuilder: { construirPool: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     prisma = {
+      usuario: { findUnique: vi.fn().mockResolvedValue(null) },
+      noPuedeTomar: { findMany: vi.fn().mockResolvedValue([]) },
+      algoritmoReceta: {
+        findMany: vi.fn().mockResolvedValue([]),
+        findUnique: vi.fn().mockResolvedValue(null),
+        upsert: vi.fn().mockResolvedValue({}),
+      },
+      algoritmoIngrediente: {
+        findMany: vi.fn().mockResolvedValue([]),
+        upsert: vi.fn().mockResolvedValue({}),
+      },
+      recetaIngrediente: { findMany: vi.fn().mockResolvedValue([]) },
       menu: {
         findMany: vi.fn(),
         findUnique: vi.fn(),
@@ -64,14 +108,17 @@ describe('MenusService', () => {
         findMany: vi.fn(),
         create: vi.fn(),
         update: vi.fn(),
+        updateMany: vi.fn(),
         delete: vi.fn(),
       },
       receta: {
         findFirst: vi.fn(),
+        findMany: vi.fn(),
       },
       medicionAlternativa: {
         findMany: vi.fn().mockResolvedValue([]),
       },
+      $transaction: vi.fn(),
     };
     poolBuilder = { construirPool: vi.fn() };
     service = new MenusService(
@@ -120,7 +167,7 @@ describe('MenusService', () => {
 
       await expect(
         service.addCasilla(1, OWNER, {
-          fecha: '2026-12-20',
+          fecha: addDaysUtc(NEXT_MONDAY, 15).toISOString().slice(0, 10),
           tipoComida: TipoComida.COMIDA,
           tipoPlato: TipoPlato.PLATO_PRINCIPAL,
           numPers: 1,
@@ -135,7 +182,7 @@ describe('MenusService', () => {
 
       await expect(
         service.addCasilla(1, OWNER, {
-          fecha: '2026-12-07',
+          fecha: NEXT_MONDAY.toISOString().slice(0, 10),
           tipoComida: TipoComida.COMIDA,
           tipoPlato: TipoPlato.PLATO_PRINCIPAL,
           numPers: 1,
@@ -155,7 +202,7 @@ describe('MenusService', () => {
 
       await expect(
         service.addCasilla(1, OWNER, {
-          fecha: '2026-12-09',
+          fecha: addDaysUtc(NEXT_MONDAY, 2).toISOString().slice(0, 10),
           tipoComida: TipoComida.COMIDA,
           tipoPlato: TipoPlato.PLATO_PRINCIPAL,
           numPers: 1,
@@ -177,7 +224,7 @@ describe('MenusService', () => {
       prisma.casillaMenu.create.mockImplementation(async ({ data }) => data);
 
       const res = await service.addCasilla(1, OWNER, {
-        fecha: '2026-12-08',
+        fecha: addDaysUtc(NEXT_MONDAY, 1).toISOString().slice(0, 10),
         tipoComida: TipoComida.COMIDA,
         tipoPlato: TipoPlato.PLATO_PRINCIPAL,
         numPers: 1,
@@ -197,7 +244,7 @@ describe('MenusService', () => {
 
       await expect(
         service.addCasilla(1, OWNER, {
-          fecha: '2026-12-07',
+          fecha: NEXT_MONDAY.toISOString().slice(0, 10),
           tipoComida: TipoComida.COMIDA,
           tipoPlato: TipoPlato.PLATO_PRINCIPAL,
           numPers: 1,
@@ -212,7 +259,7 @@ describe('MenusService', () => {
       prisma.casillaMenu.findFirst.mockResolvedValue({
         id: 1,
         menuId: 1,
-        fecha: new Date('2026-12-07T00:00:00.000Z'),
+        fecha: NEXT_MONDAY,
       });
 
       await expect(
@@ -314,6 +361,148 @@ describe('MenusService', () => {
         comprado: false,
       });
       expect(prisma.menu.update).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('Reroll y Alta Puntual (Algoritmo 4)', () => {
+    it('rerollCasilla redirige a casillaOrigenId si es un tupper, actualiza cascada y penaliza receta anterior', async () => {
+      prisma.menu.findUnique.mockResolvedValue(BASE_MENU);
+      prisma.casillaMenu.findFirst
+        .mockResolvedValueOnce({ id: 2, casillaOrigenId: 1 })
+        .mockResolvedValueOnce({
+          id: 1,
+          menuId: 1,
+          fecha: NEXT_MONDAY,
+          tipoComida: TipoComida.COMIDA,
+          tipoPlato: TipoPlato.PLATO_PRINCIPAL,
+          numPers: 1,
+          racionesCocinar: 2,
+          casillaOrigenId: null,
+          recetaId: 10,
+          tuppersDerivados: [{ id: 2, fecha: addDaysUtc(NEXT_MONDAY, 1) }],
+        });
+
+      prisma.casillaMenu.findMany.mockResolvedValue([]);
+      prisma.receta.findMany.mockResolvedValue([
+        {
+          id: 20,
+          nombre: 'Salmón al horno',
+          foto: null,
+          calorias: '550',
+          proteinas: '40',
+          carbohidratos: '30',
+          grasas: '20',
+          azucares: '2',
+          fibra: '5',
+          sodio: '300',
+          hierro: '3',
+          raciones: 2,
+          tiempoMedio: 25,
+          tiempoDobleMedio: 30,
+          maxNevera: 3,
+          esCongelable: true,
+          notaMedia: '4.5',
+          ingredientes: [],
+        },
+      ]);
+      prisma.$transaction.mockImplementation(async (cb) => cb(prisma));
+      prisma.casillaMenu.update.mockResolvedValue({});
+      prisma.casillaMenu.updateMany.mockResolvedValue({ count: 1 });
+      prisma.menu.update.mockResolvedValue({});
+
+      const res = await service.rerollCasilla(1, 2, OWNER, {});
+
+      expect(res.casillaActualizadaId).toBe(1);
+      expect(res.redirigidaDesdeCasillaId).toBe(2);
+      expect(res.tuppersActualizados).toBe(1);
+      expect(res.recetaNueva.id).toBe(20);
+      expect(prisma.casillaMenu.updateMany).toHaveBeenCalledWith({
+        where: { casillaOrigenId: 1 },
+        data: { recetaId: 20 },
+      });
+      expect(prisma.algoritmoReceta.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { userId_recetaId: { userId: 2, recetaId: 10 } },
+        }),
+      );
+    });
+
+    it('altaPuntual rechaza fechas pasadas con 400', async () => {
+      const ayer = addDaysUtc(new Date(), -1);
+      prisma.menu.findUnique.mockResolvedValue({
+        ...BASE_MENU,
+        fechaIni: addDaysUtc(new Date(), -3),
+        fechaFin: addDaysUtc(new Date(), 3),
+      });
+
+      await expect(
+        service.altaPuntual(1, OWNER, {
+          fecha: ayer.toISOString().slice(0, 10),
+          tipoComida: TipoComida.CENA,
+          tipoPlato: TipoPlato.PLATO_PRINCIPAL,
+          numPers: 1,
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('altaPuntual en día cocinable crea casilla COCINADA_EN_EL_DIA sin penalizar afinidad', async () => {
+      prisma.menu.findUnique.mockResolvedValue(BASE_MENU);
+      prisma.casillaMenu.findUnique.mockResolvedValue(null);
+      prisma.usuario.findUnique.mockResolvedValue({
+        peso: null,
+        altura: null,
+        fechaNacimiento: null,
+        sexo: null,
+        nivelActividad: null,
+        objetivoCalorico: null,
+        ritmoVarianzaPeso: null,
+        dieta: [],
+        utensiliosCocina: [],
+        tiempoMaxCocina: 45,
+        horarioSemanal: {
+          lunes: { puedeCocinar: true, tiempoDisponible: 45, comidas: [] },
+        },
+      });
+      prisma.casillaMenu.findMany.mockResolvedValue([]);
+      prisma.receta.findMany.mockResolvedValue([
+        {
+          id: 30,
+          nombre: 'Tortilla francesa',
+          foto: null,
+          calorias: '350',
+          proteinas: '22',
+          carbohidratos: '2',
+          grasas: '26',
+          azucares: '1',
+          fibra: '0',
+          sodio: '250',
+          hierro: '3',
+          raciones: 1,
+          tiempoMedio: 10,
+          tiempoDobleMedio: 15,
+          maxNevera: 2,
+          esCongelable: false,
+          notaMedia: '4.2',
+          ingredientes: [],
+        },
+      ]);
+      prisma.$transaction.mockImplementation(async (cb) => cb(prisma));
+      prisma.casillaMenu.create.mockImplementation(async ({ data }) => ({
+        id: 50,
+        ...data,
+      }));
+      prisma.menu.update.mockResolvedValue({});
+
+      const res = await service.altaPuntual(1, OWNER, {
+        fecha: NEXT_MONDAY.toISOString().slice(0, 10),
+        tipoComida: TipoComida.CENA,
+        tipoPlato: TipoPlato.PLATO_LIGERO,
+        numPers: 1,
+      });
+
+      expect(res.modalidad).toBe('COCINADA_EN_EL_DIA');
+      expect(res.casilla.racionesCocinar).toBe(1);
+      expect(prisma.algoritmoReceta.upsert).not.toHaveBeenCalled();
     });
   });
 });
