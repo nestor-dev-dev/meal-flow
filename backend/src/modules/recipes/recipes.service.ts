@@ -9,13 +9,22 @@ import type { JwtPayload } from '../../common/interfaces/jwt-payload.interface.j
 import { Prisma } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import {
+  AFINIDAD_DEFAULT,
+  calcularNuevaAfinidadIngrediente,
+  calcularNuevaAfinidadReceta,
+  calcularScoreFeed,
+  TipoEventoAfinidad,
+} from '../algorithm/engine/affinity.engine.js';
+import { buildStrictDietExcludeWhere } from '../algorithm/engine/diet-filters.js';
+import { procesarVotoTiempo } from '../algorithm/engine/time-interpolation.engine.js';
+import {
   CreateRecipeDto,
   RecipeIngredientItemDto,
 } from './dto/create-recipe.dto.js';
+import { FeedRecipesDto } from './dto/feed-recipes.dto.js';
 import { SearchRecipesDto } from './dto/search-recipes.dto.js';
 import { UpdateRecipeDto } from './dto/update-recipe.dto.js';
 import { UpsertResenaDto } from './dto/upsert-resena.dto.js';
-import { procesarVotoTiempo } from '../algorithm/engine/time-interpolation.engine.js';
 import { VoteTimeDto } from './dto/vote-time.dto.js';
 
 const NUTRISCORE_POINTS: Record<string, number> = {
@@ -33,6 +42,67 @@ function round2(value: number): number {
 @Injectable()
 export class RecipesService {
   constructor(private readonly prisma: PrismaService) {}
+
+  // ============================================================================
+  // HELPER TRANSACCIONAL DE AFINIDAD CONTINUA (ALGORITMO 6 - SPARSE ROWS)
+  // ============================================================================
+
+  private async aplicarEventoAfinidadTx(
+    tx: Prisma.TransactionClient,
+    userId: number,
+    recetaId: number,
+    evento: TipoEventoAfinidad,
+    notaResena?: number,
+  ) {
+    const [actualReceta, ingredientesReceta] = await Promise.all([
+      tx.algoritmoReceta.findUnique({
+        where: { userId_recetaId: { userId, recetaId } },
+        select: { puntuacion: true },
+      }),
+      tx.recetaIngrediente.findMany({
+        where: { recetaId },
+        select: { ingredienteId: true },
+      }),
+    ]);
+
+    const nuevaNotaReceta = calcularNuevaAfinidadReceta(
+      actualReceta?.puntuacion ?? AFINIDAD_DEFAULT,
+      evento,
+      notaResena,
+    );
+
+    await tx.algoritmoReceta.upsert({
+      where: { userId_recetaId: { userId, recetaId } },
+      create: { userId, recetaId, puntuacion: nuevaNotaReceta },
+      update: { puntuacion: nuevaNotaReceta },
+    });
+
+    const ingIds = ingredientesReceta.map((i) => i.ingredienteId);
+    if (ingIds.length > 0) {
+      const actualesIng = await tx.algoritmoIngrediente.findMany({
+        where: { userId, ingredienteId: { in: ingIds } },
+        select: { ingredienteId: true, puntuacion: true },
+      });
+      const mapaActual = new Map(
+        actualesIng.map((a) => [a.ingredienteId, a.puntuacion]),
+      );
+
+      for (const ingId of ingIds) {
+        const nuevaNotaIng = calcularNuevaAfinidadIngrediente(
+          mapaActual.get(ingId) ?? AFINIDAD_DEFAULT,
+          evento,
+          notaResena,
+        );
+        await tx.algoritmoIngrediente.upsert({
+          where: { userId_ingredienteId: { userId, ingredienteId: ingId } },
+          create: { userId, ingredienteId: ingId, puntuacion: nuevaNotaIng },
+          update: { puntuacion: nuevaNotaIng },
+        });
+      }
+    }
+
+    return nuevaNotaReceta;
+  }
 
   // ============================================================================
   // CÁLCULO NUTRICIONAL POR RACIÓN + PUNTUACIÓN DE SALUD (0..100)
@@ -103,7 +173,8 @@ export class RecipesService {
       hierro += Number(ing.ironMg ?? 0) * factor;
 
       pesoTotal += gramos;
-      const puntos = NUTRISCORE_POINTS[ing.nutriscoreAprox.trim().toUpperCase()] ?? 60;
+      const puntos =
+        NUTRISCORE_POINTS[ing.nutriscoreAprox.trim().toUpperCase()] ?? 60;
       saludPonderada += puntos * gramos;
     }
 
@@ -112,7 +183,8 @@ export class RecipesService {
         ([ingredienteId, cantidad]) => ({ ingredienteId, cantidad }),
       ),
       macros: {
-        puntuacionSalud: pesoTotal > 0 ? Math.round(saludPonderada / pesoTotal) : 0,
+        puntuacionSalud:
+          pesoTotal > 0 ? Math.round(saludPonderada / pesoTotal) : 0,
         calorias: round2(calorias / raciones),
         proteinas: round2(proteinas / raciones),
         carbohidratos: round2(carbohidratos / raciones),
@@ -123,6 +195,160 @@ export class RecipesService {
         sodio: round2(sodio / raciones),
         hierro: round2(hierro / raciones),
       },
+    };
+  }
+
+  // ============================================================================
+  // FEED INFINITO DE DESCUBRIMIENTO (ALGORITMO 6 - LOTES DE 30 CON sessionSeed)
+  // ============================================================================
+
+  async getFeed(userId: number | null, query: FeedRecipesDto) {
+    const seed = query.seed ?? Math.floor(Math.random() * 900_000) + 100_000;
+    const { page, limit } = query;
+
+    let alergiasIds: number[] = [];
+    let guardadasIds: number[] = [];
+    let seguidosSet = new Set<number>();
+    let afinidadRecetas = new Map<number, number>();
+    let afinidadIngredientes = new Map<number, number>();
+    let dietasUsuario: Prisma.RecetaWhereInput[] = [];
+    let utensiliosUsuario: Set<string> | null = null;
+
+    if (userId !== null) {
+      const [usuario, alergias, guardadas, seguidos, algoRecetas, algoIngs] =
+        await Promise.all([
+          this.prisma.usuario.findUnique({
+            where: { id: userId },
+            select: { dieta: true, utensiliosCocina: true },
+          }),
+          this.prisma.noPuedeTomar.findMany({
+            where: { userId },
+            select: { ingredienteId: true },
+          }),
+          this.prisma.leGusta.findMany({
+            where: { userId },
+            select: { recetaId: true },
+          }),
+          this.prisma.sigue.findMany({
+            where: { seguidorId: userId },
+            select: { seguidoId: true },
+          }),
+          this.prisma.algoritmoReceta.findMany({
+            where: { userId },
+            select: { recetaId: true, puntuacion: true },
+          }),
+          this.prisma.algoritmoIngrediente.findMany({
+            where: { userId },
+            select: { ingredienteId: true, puntuacion: true },
+          }),
+        ]);
+
+      alergiasIds = alergias.map((a) => a.ingredienteId);
+      guardadasIds = guardadas.map((g) => g.recetaId);
+      seguidosSet = new Set(seguidos.map((s) => s.seguidoId));
+      afinidadRecetas = new Map(
+        algoRecetas.map((r) => [r.recetaId, r.puntuacion]),
+      );
+      afinidadIngredientes = new Map(
+        algoIngs.map((i) => [i.ingredienteId, i.puntuacion]),
+      );
+
+      if (usuario) {
+        dietasUsuario = buildStrictDietExcludeWhere(usuario.dieta);
+        if (usuario.utensiliosCocina.length > 0) {
+          utensiliosUsuario = new Set(usuario.utensiliosCocina);
+        }
+      }
+    }
+
+    const andFilters: Prisma.RecetaWhereInput[] = [
+      { fechaBaja: null },
+      ...dietasUsuario,
+    ];
+
+    if (alergiasIds.length > 0) {
+      andFilters.push({
+        ingredientes: { none: { ingredienteId: { in: alergiasIds } } },
+      });
+    }
+
+    // El feed muestra exclusivamente recetas NO guardadas previamente
+    if (guardadasIds.length > 0) {
+      andFilters.push({ id: { notIn: guardadasIds } });
+    }
+
+    const candidatas = await this.prisma.receta.findMany({
+      where: { AND: andFilters },
+      select: {
+        id: true,
+        userId: true,
+        nombre: true,
+        foto: true,
+        puntuacionSalud: true,
+        calorias: true,
+        proteinas: true,
+        carbohidratos: true,
+        grasas: true,
+        tiempoMedio: true,
+        dificultad: true,
+        raciones: true,
+        tipoPlato: true,
+        tipoComida: true,
+        utensiliosCocina: true,
+        esCongelable: true,
+        notaMedia: true,
+        numGuardados: true,
+        fechaCreacion: true,
+        creador: {
+          select: { id: true, nombre: true, usuario: true, fotoPerfil: true },
+        },
+        ingredientes: {
+          select: { ingredienteId: true },
+        },
+      },
+    });
+
+    // Filtro estricto de utensilios: utensilios_receta ⊆ utensilios_usuario
+    const compatibles = utensiliosUsuario
+      ? candidatas.filter((r) =>
+          r.utensiliosCocina.every((u) => utensiliosUsuario!.has(u)),
+        )
+      : candidatas;
+
+    const ahora = new Date();
+    const puntuadas = compatibles
+      .map((r) => {
+        const puntuacionesIng = r.ingredientes.map(
+          (i) => afinidadIngredientes.get(i.ingredienteId) ?? AFINIDAD_DEFAULT,
+        );
+        const scoreFeed = calcularScoreFeed({
+          recetaId: r.id,
+          puntuacionReceta: afinidadRecetas.get(r.id) ?? null,
+          puntuacionesIngredientes: puntuacionesIng,
+          esCreadorSeguido: r.userId !== null && seguidosSet.has(r.userId),
+          notaMedia: r.notaMedia !== null ? Number(r.notaMedia) : null,
+          numGuardados: r.numGuardados,
+          fechaCreacion: r.fechaCreacion,
+          sessionSeed: seed,
+          ahora,
+        });
+
+        const { ingredientes: _ings, ...recetaLimpia } = r;
+        return { ...recetaLimpia, scoreFeed };
+      })
+      .sort((a, b) => b.scoreFeed - a.scoreFeed || b.id - a.id);
+
+    const total = puntuadas.length;
+    const start = (page - 1) * limit;
+    const items = puntuadas.slice(start, start + limit);
+
+    return {
+      seed,
+      page,
+      limit,
+      total,
+      hasMore: start + limit < total,
+      items,
     };
   }
 
@@ -400,7 +626,7 @@ export class RecipesService {
   }
 
   // ============================================================================
-  // GUARDADOS (LE GUSTA)
+  // GUARDADOS (LE GUSTA) + DISLIKE (CON ACTUALIZACIÓN DE AFINIDAD)
   // ============================================================================
 
   async saveRecipe(userId: number, recetaId: number) {
@@ -422,13 +648,14 @@ export class RecipesService {
       throw new ConflictException('Ya tienes esta receta guardada.');
     }
 
-    await this.prisma.$transaction([
-      this.prisma.leGusta.create({ data: { userId, recetaId } }),
-      this.prisma.receta.update({
+    await this.prisma.$transaction(async (tx) => {
+      await tx.leGusta.create({ data: { userId, recetaId } });
+      await tx.receta.update({
         where: { id: recetaId },
         data: { numGuardados: { increment: 1 } },
-      }),
-    ]);
+      });
+      await this.aplicarEventoAfinidadTx(tx, userId, recetaId, 'GUARDAR');
+    });
 
     return { mensaje: 'Receta guardada en tus favoritos.' };
   }
@@ -454,6 +681,26 @@ export class RecipesService {
     ]);
 
     return { mensaje: 'Receta eliminada de tus favoritos.' };
+  }
+
+  async dislikeRecipe(userId: number, recetaId: number) {
+    const receta = await this.prisma.receta.findFirst({
+      where: { id: recetaId, fechaBaja: null },
+      select: { id: true },
+    });
+
+    if (!receta) {
+      throw new NotFoundException(`Receta con ID ${recetaId} no encontrada.`);
+    }
+
+    const nuevaAfinidad = await this.prisma.$transaction((tx) =>
+      this.aplicarEventoAfinidadTx(tx, userId, recetaId, 'DISLIKE'),
+    );
+
+    return {
+      mensaje: 'Preferencia registrada. Te mostraremos menos platos similares.',
+      nuevaAfinidadReceta: nuevaAfinidad,
+    };
   }
 
   async getSavedRecipes(userId: number) {
@@ -484,7 +731,7 @@ export class RecipesService {
   }
 
   // ============================================================================
-  // RESEÑAS (CON RECÁLCULO AUTOMÁTICO DE notaMedia)
+  // RESEÑAS (CON RECÁLCULO AUTOMÁTICO DE notaMedia + AFINIDAD)
   // ============================================================================
 
   async getResenas(recetaId: number) {
@@ -546,6 +793,14 @@ export class RecipesService {
         where: { id: recetaId },
         data: { notaMedia },
       });
+
+      await this.aplicarEventoAfinidadTx(
+        tx,
+        userId,
+        recetaId,
+        'RESENA',
+        dto.nota,
+      );
 
       return { resena, notaMedia };
     });
@@ -669,7 +924,7 @@ export class RecipesService {
         create: {
           userId,
           recetaId,
-          puntuacion: 60,
+          puntuacion: AFINIDAD_DEFAULT,
           esVotadoTiempo: true,
         },
         update: {

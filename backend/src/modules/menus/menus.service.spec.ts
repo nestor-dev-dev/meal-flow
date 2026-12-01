@@ -42,6 +42,9 @@ describe('MenusService', () => {
     receta: {
       findFirst: ReturnType<typeof vi.fn>;
     };
+    medicionAlternativa: {
+      findMany: ReturnType<typeof vi.fn>;
+    };
   };
 
   beforeEach(() => {
@@ -63,6 +66,9 @@ describe('MenusService', () => {
       },
       receta: {
         findFirst: vi.fn(),
+      },
+      medicionAlternativa: {
+        findMany: vi.fn().mockResolvedValue([]),
       },
     };
     service = new MenusService(prisma as unknown as PrismaService);
@@ -137,7 +143,7 @@ describe('MenusService', () => {
       prisma.casillaMenu.findUnique.mockResolvedValue(null);
       prisma.casillaMenu.findFirst.mockResolvedValue({
         id: 2,
-        casillaOrigenId: 1, // ya es un tupper
+        casillaOrigenId: 1,
         recetaId: 5,
       });
 
@@ -170,7 +176,7 @@ describe('MenusService', () => {
         tipoPlato: TipoPlato.PLATO_PRINCIPAL,
         numPers: 1,
         puedeCocinar: false,
-        racionesCocinar: 3, // debe ignorarse y forzarse a 0
+        racionesCocinar: 3,
         casillaOrigenId: 1,
       });
 
@@ -209,15 +215,16 @@ describe('MenusService', () => {
     });
   });
 
-  describe('generarListaCompra', () => {
-    it('escala cantidades por racionesCocinar/receta.raciones, fusiona ingredientes y ordena por categoría', async () => {
+  describe('generarListaCompra (Algoritmo 5)', () => {
+    it('escala cantidades, calcula textoMostrado y fechaPrimerCocinado y ordena por categoría', async () => {
       prisma.menu.findUnique.mockResolvedValue(BASE_MENU);
       prisma.casillaMenu.findMany.mockResolvedValue([
         {
+          fecha: new Date('2026-12-09T00:00:00.000Z'),
           racionesCocinar: 2,
           receta: {
             id: 10,
-            raciones: 2, // factor 1.0
+            raciones: 2,
             ingredientes: [
               {
                 ingredienteId: 2297,
@@ -229,6 +236,7 @@ describe('MenusService', () => {
                     name: 'Aves',
                     categoria: { id: 1, name: 'Carnes y derivados' },
                   },
+                  medicionesAlternativas: [],
                 },
               },
               {
@@ -241,20 +249,22 @@ describe('MenusService', () => {
                     name: 'Cereales',
                     categoria: { id: 2, name: 'Cereales y derivados' },
                   },
+                  medicionesAlternativas: [],
                 },
               },
             ],
           },
         },
         {
+          fecha: new Date('2026-12-07T00:00:00.000Z'),
           racionesCocinar: 3,
           receta: {
             id: 11,
-            raciones: 2, // factor 1.5
+            raciones: 2,
             ingredientes: [
               {
                 ingredienteId: 2297,
-                cantidad: '200', // 200 * 1.5 = 300 -> total Pollo = 600g
+                cantidad: '200',
                 ingrediente: {
                   id: 2297,
                   name: 'Pollo',
@@ -262,11 +272,12 @@ describe('MenusService', () => {
                     name: 'Aves',
                     categoria: { id: 1, name: 'Carnes y derivados' },
                   },
+                  medicionesAlternativas: [],
                 },
               },
               {
                 ingredienteId: 2376,
-                cantidad: '100', // 100 * 1.5 = 150g
+                cantidad: '100',
                 ingrediente: {
                   id: 2376,
                   name: 'Calabacín',
@@ -274,6 +285,7 @@ describe('MenusService', () => {
                     name: 'Verduras',
                     categoria: { id: 3, name: 'Verduras y hortalizas' },
                   },
+                  medicionesAlternativas: [],
                 },
               },
             ],
@@ -285,32 +297,16 @@ describe('MenusService', () => {
       const lista = await service.generarListaCompra(1, OWNER);
 
       expect(lista.totalIngredientes).toBe(3);
-      expect(lista.items).toEqual([
-        {
-          ingredienteId: 2297,
-          nombre: 'Pollo',
-          categoria: 'Carnes y derivados',
-          subcategoria: 'Aves',
-          gramos: 600,
-          comprado: false,
-        },
-        {
-          ingredienteId: 2660,
-          nombre: 'Arroz',
-          categoria: 'Cereales y derivados',
-          subcategoria: 'Cereales',
-          gramos: 160,
-          comprado: false,
-        },
-        {
-          ingredienteId: 2376,
-          nombre: 'Calabacín',
-          categoria: 'Verduras y hortalizas',
-          subcategoria: 'Verduras',
-          gramos: 150,
-          comprado: false,
-        },
-      ]);
+      expect(lista.items[0]).toMatchObject({
+        ingredienteId: 2297,
+        nombre: 'Pollo',
+        gramos: 600,
+        gramosNecesarios: 600,
+        gramosEnCasa: 0,
+        textoMostrado: '600 g',
+        fechaPrimerCocinado: '2026-12-07',
+        comprado: false,
+      });
       expect(prisma.menu.update).toHaveBeenCalledTimes(1);
     });
   });

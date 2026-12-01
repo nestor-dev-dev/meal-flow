@@ -14,6 +14,7 @@ import type { JwtPayload } from '../../common/interfaces/jwt-payload.interface.j
 import { CreateCasillaDto } from './dto/create-casilla.dto.js';
 import { CreateMenuDto } from './dto/create-menu.dto.js';
 import { UpdateCasillaDto } from './dto/update-casilla.dto.js';
+import { UpdateListaCompraItemDto } from './dto/update-lista-compra-item.dto.js';
 import { UpdateMenuDto } from './dto/update-menu.dto.js';
 import { MenusService } from './menus.service.js';
 
@@ -36,7 +37,9 @@ export class MenusController {
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Ver detalle completo de un menú con sus casillas y tuppers' })
+  @ApiOperation({
+    summary: 'Ver detalle completo de un menú con sus casillas y tuppers',
+  })
   @ApiParam({
     name: 'id',
     description: 'ID del menú',
@@ -65,7 +68,9 @@ export class MenusController {
   }
 
   @Delete(':id')
-  @ApiOperation({ summary: 'Eliminar un menú y todas sus casillas en cascada' })
+  @ApiOperation({
+    summary: 'Eliminar un menú y todas sus casillas en cascada',
+  })
   @ApiParam({
     name: 'id',
     description: 'ID del menú a eliminar',
@@ -79,7 +84,9 @@ export class MenusController {
   }
 
   @Post(':id/casillas')
-  @ApiOperation({ summary: 'Añadir una casilla de comida (o tupper) a un menú' })
+  @ApiOperation({
+    summary: 'Añadir una casilla de comida (o tupper) a un menú',
+  })
   @ApiParam({
     name: 'id',
     description: 'ID del menú',
@@ -136,7 +143,8 @@ export class MenusController {
 
   @Post(':id/lista-compra')
   @ApiOperation({
-    summary: 'Calcular y guardar automáticamente la lista de la compra del menú',
+    summary:
+      'Calcular y guardar la lista de la compra inteligente (ml/L, mg/g/kg, ~uds, fechaPrimerCocinado y merge)',
   })
   @ApiParam({
     name: 'id',
@@ -148,5 +156,34 @@ export class MenusController {
     @CurrentUser() user: JwtPayload,
   ) {
     return this.menusService.generarListaCompra(id, user);
+  }
+
+  @Patch(':id/lista-compra/items/:ingredienteId')
+  @ApiOperation({
+    summary:
+      'Editar un ítem de la lista de la compra (despensa en casa, gramos extra o marcar comprado)',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'ID del menú',
+    schema: { type: 'integer', default: 1 },
+  })
+  @ApiParam({
+    name: 'ingredienteId',
+    description: 'ID del ingrediente en la lista',
+    schema: { type: 'integer', default: 2297 },
+  })
+  updateItemListaCompra(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('ingredienteId', ParseIntPipe) ingredienteId: number,
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: UpdateListaCompraItemDto,
+  ) {
+    return this.menusService.updateItemListaCompra(
+      id,
+      ingredienteId,
+      user,
+      dto,
+    );
   }
 }

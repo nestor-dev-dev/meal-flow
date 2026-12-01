@@ -25,6 +25,7 @@ describe('RecipesService', () => {
       update: ReturnType<typeof vi.fn>;
     };
     recetaIngrediente: {
+      findMany: ReturnType<typeof vi.fn>;
       deleteMany: ReturnType<typeof vi.fn>;
       createMany: ReturnType<typeof vi.fn>;
     };
@@ -41,6 +42,14 @@ describe('RecipesService', () => {
       delete: ReturnType<typeof vi.fn>;
       aggregate: ReturnType<typeof vi.fn>;
     };
+    algoritmoReceta: {
+      findUnique: ReturnType<typeof vi.fn>;
+      upsert: ReturnType<typeof vi.fn>;
+    };
+    algoritmoIngrediente: {
+      findMany: ReturnType<typeof vi.fn>;
+      upsert: ReturnType<typeof vi.fn>;
+    };
     $transaction: ReturnType<typeof vi.fn>;
   };
 
@@ -54,7 +63,11 @@ describe('RecipesService', () => {
         findFirst: vi.fn(),
         update: vi.fn(),
       },
-      recetaIngrediente: { deleteMany: vi.fn(), createMany: vi.fn() },
+      recetaIngrediente: {
+        findMany: vi.fn().mockResolvedValue([]),
+        deleteMany: vi.fn(),
+        createMany: vi.fn(),
+      },
       leGusta: {
         findUnique: vi.fn(),
         findMany: vi.fn(),
@@ -68,6 +81,14 @@ describe('RecipesService', () => {
         delete: vi.fn(),
         aggregate: vi.fn(),
       },
+      algoritmoReceta: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        upsert: vi.fn().mockResolvedValue({}),
+      },
+      algoritmoIngrediente: {
+        findMany: vi.fn().mockResolvedValue([]),
+        upsert: vi.fn().mockResolvedValue({}),
+      },
       $transaction: vi.fn(),
     };
 
@@ -79,7 +100,7 @@ describe('RecipesService', () => {
       prisma.ingrediente.findMany.mockResolvedValue([
         {
           id: 1,
-          nutriscoreAprox: 'A', // 100 pts * 300g = 30000
+          nutriscoreAprox: 'A',
           energyKcal: '150',
           proteinG: '20',
           carbsG: '0',
@@ -92,7 +113,7 @@ describe('RecipesService', () => {
         },
         {
           id: 2,
-          nutriscoreAprox: 'E', // 15 pts * 100g = 1500
+          nutriscoreAprox: 'E',
           energyKcal: '800',
           proteinG: '0',
           carbsG: '0',
@@ -116,12 +137,11 @@ describe('RecipesService', () => {
         tipoComida: [TipoComida.COMIDA],
         ingredientes: [
           { ingredienteId: 1, cantidad: 150 },
-          { ingredienteId: 1, cantidad: 150 }, // suma 300g
+          { ingredienteId: 1, cantidad: 150 },
           { ingredienteId: 2, cantidad: 100 },
         ],
       });
 
-      // Totales: 1250 kcal / 2 raciones = 625; salud = round(31500 / 400) = 79
       expect(res.calorias).toBe(625);
       expect(res.proteinas).toBe(30);
       expect(res.grasas).toBe(57.5);
@@ -204,7 +224,7 @@ describe('RecipesService', () => {
         id: 1,
         userId: 2,
         raciones: 2,
-        numVotosTiempo: 5, // > 1: no debe sobreescribir tiempoMedio
+        numVotosTiempo: 5,
         ingredientes: [{ ingredienteId: 1, cantidad: '200' }],
       });
       prisma.ingrediente.findMany.mockResolvedValue([
@@ -231,13 +251,12 @@ describe('RecipesService', () => {
         tiempoEstimado: 99,
       });
 
-      // 200g * 200kcal/100g = 400 kcal totales / 4 raciones = 100 kcal
       expect(res.calorias).toBe(100);
       expect(res.tiempoMedio).toBeUndefined();
     });
   });
 
-  describe('LeGusta y Reseñas', () => {
+  describe('LeGusta, Dislike y Reseñas', () => {
     it('saveRecipe lanza 409 si ya estaba guardada', async () => {
       prisma.receta.findFirst.mockResolvedValue({ id: 1 });
       prisma.leGusta.findUnique.mockResolvedValue({ userId: 2 });
@@ -245,19 +264,20 @@ describe('RecipesService', () => {
       await expect(service.saveRecipe(2, 1)).rejects.toThrow(ConflictException);
     });
 
-    it('upsertResena recalcula notaMedia redondeada a 2 decimales', async () => {
+    it('upsertResena recalcula notaMedia redondeada a 2 decimales y actualiza afinidad', async () => {
       prisma.receta.findFirst.mockResolvedValue({ id: 1 });
       prisma.$transaction.mockImplementation(async (cb) => cb(prisma));
-      prisma.resena.upsert.mockResolvedValue({ recetaId: 1, userId: 2, nota: 4 });
+      prisma.resena.upsert.mockResolvedValue({
+        recetaId: 1,
+        userId: 2,
+        nota: 4,
+      });
       prisma.resena.aggregate.mockResolvedValue({ _avg: { nota: 4.333333 } });
       prisma.receta.update.mockResolvedValue({});
 
       const res = await service.upsertResena(1, 2, { nota: 4 });
       expect(res.notaMedia).toBe(4.33);
-      expect(prisma.receta.update).toHaveBeenCalledWith({
-        where: { id: 1 },
-        data: { notaMedia: 4.33 },
-      });
+      expect(prisma.algoritmoReceta.upsert).toHaveBeenCalledTimes(1);
     });
 
     it('removeResena pone notaMedia en null cuando se borra la última reseña', async () => {

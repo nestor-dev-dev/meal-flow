@@ -8,9 +8,15 @@ import {
 import type { JwtPayload } from '../../common/interfaces/jwt-payload.interface.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import {
+  construirListaCompra,
+  formatearCantidadCompra,
+  ListaCompraGenerada,
+} from '../algorithm/engine/shopping-list.engine.js';
 import { CreateCasillaDto } from './dto/create-casilla.dto.js';
 import { CreateMenuDto } from './dto/create-menu.dto.js';
 import { UpdateCasillaDto } from './dto/update-casilla.dto.js';
+import { UpdateListaCompraItemDto } from './dto/update-lista-compra-item.dto.js';
 import { UpdateMenuDto } from './dto/update-menu.dto.js';
 
 function toDateOnly(input: string | Date): Date {
@@ -385,11 +391,11 @@ export class MenusService {
   }
 
   // ============================================================================
-  // GENERACIÓN AUTOMÁTICA DE LISTA DE LA COMPRA
+  // LISTA DE LA COMPRA INTELIGENTE (ALGORITMO 5)
   // ============================================================================
 
   async generarListaCompra(menuId: number, user: JwtPayload) {
-    await this.getMenuOrThrow(menuId, user);
+    const menu = await this.getMenuOrThrow(menuId, user);
 
     const casillas = await this.prisma.casillaMenu.findMany({
       where: {
@@ -414,6 +420,10 @@ export class MenusService {
                         categoria: { select: { id: true, name: true } },
                       },
                     },
+                    medicionesAlternativas: {
+                      select: { id: true, nombre: true, gramos: true },
+                      orderBy: { id: 'asc' },
+                    },
                   },
                 },
               },
@@ -423,53 +433,38 @@ export class MenusService {
       },
     });
 
-    const acumulador = new Map<
-      number,
-      {
-        ingredienteId: number;
-        nombre: string;
-        categoria: string;
-        subcategoria: string;
-        gramos: number;
-        comprado: boolean;
-      }
-    >();
+    const listaPrevia =
+      (menu.listaCompra as unknown as ListaCompraGenerada | null) ?? null;
 
-    for (const casilla of casillas) {
-      if (!casilla.receta || casilla.receta.raciones <= 0) continue;
-
-      const factor = casilla.racionesCocinar / casilla.receta.raciones;
-
-      for (const item of casilla.receta.ingredientes) {
-        const gramosNecesarios = Number(item.cantidad) * factor;
-        const previo = acumulador.get(item.ingredienteId);
-
-        if (previo) {
-          previo.gramos = round2(previo.gramos + gramosNecesarios);
-        } else {
-          acumulador.set(item.ingredienteId, {
-            ingredienteId: item.ingredienteId,
-            nombre: item.ingrediente.name,
-            categoria: item.ingrediente.subcategoria.categoria.name,
-            subcategoria: item.ingrediente.subcategoria.name,
-            gramos: round2(gramosNecesarios),
-            comprado: false,
-          });
-        }
-      }
-    }
-
-    const items = Array.from(acumulador.values()).sort(
-      (a, b) =>
-        a.categoria.localeCompare(b.categoria) ||
-        a.nombre.localeCompare(b.nombre),
+    const listaCompra = construirListaCompra(
+      casillas.map((c) => ({
+        fecha: c.fecha,
+        racionesCocinar: c.racionesCocinar,
+        receta: c.receta
+          ? {
+              id: c.receta.id,
+              raciones: c.receta.raciones,
+              ingredientes: c.receta.ingredientes.map((ri) => ({
+                ingredienteId: ri.ingredienteId,
+                cantidad: Number(ri.cantidad),
+                ingrediente: {
+                  id: ri.ingrediente.id,
+                  name: ri.ingrediente.name,
+                  subcategoria: ri.ingrediente.subcategoria,
+                  medicionesAlternativas: (
+                    ri.ingrediente.medicionesAlternativas ?? []
+                  ).map((m) => ({
+                    id: m.id,
+                    nombre: m.nombre,
+                    gramos: Number(m.gramos),
+                  })),
+                },
+              })),
+            }
+          : null,
+      })),
+      listaPrevia,
     );
-
-    const listaCompra = {
-      generadaEn: new Date().toISOString(),
-      totalIngredientes: items.length,
-      items,
-    };
 
     await this.prisma.menu.update({
       where: { id: menuId },
@@ -479,5 +474,84 @@ export class MenusService {
     });
 
     return listaCompra;
+  }
+
+  async updateItemListaCompra(
+    menuId: number,
+    ingredienteId: number,
+    user: JwtPayload,
+    dto: UpdateListaCompraItemDto,
+  ) {
+    const menu = await this.getMenuOrThrow(menuId, user);
+    const lista =
+      (menu.listaCompra as unknown as ListaCompraGenerada | null) ?? null;
+
+    if (!lista || !Array.isArray(lista.items)) {
+      throw new NotFoundException(
+        'Este menú todavía no tiene una lista de la compra generada.',
+      );
+    }
+
+    const index = lista.items.findIndex(
+      (i) => i.ingredienteId === ingredienteId,
+    );
+    if (index === -1) {
+      throw new NotFoundException(
+        `Ingrediente ${ingredienteId} no encontrado en la lista de la compra.`,
+      );
+    }
+
+    const actual = lista.items[index];
+    const nuevosNecesarios =
+      dto.gramosExtra !== undefined
+        ? round2(actual.gramosNecesarios + dto.gramosExtra)
+        : actual.gramosNecesarios;
+    const nuevosEnCasa =
+      dto.gramosEnCasa !== undefined
+        ? round2(dto.gramosEnCasa)
+        : actual.gramosEnCasa;
+    const gramosRestantes = round2(Math.max(0, nuevosNecesarios - nuevosEnCasa));
+
+    const mediciones = await this.prisma.medicionAlternativa.findMany({
+      where: { ingredientId: ingredienteId },
+      select: { id: true, nombre: true, gramos: true },
+      orderBy: { id: 'asc' },
+    });
+
+    const { textoMostrado, unidadSugerida } = formatearCantidadCompra(
+      gramosRestantes,
+      mediciones.map((m) => ({
+        id: m.id,
+        nombre: m.nombre,
+        gramos: Number(m.gramos),
+      })),
+    );
+
+    const actualizado = {
+      ...actual,
+      gramosNecesarios: nuevosNecesarios,
+      gramosEnCasa: nuevosEnCasa,
+      gramos: gramosRestantes,
+      textoMostrado,
+      unidadSugerida,
+      comprado: dto.comprado !== undefined ? dto.comprado : actual.comprado,
+    };
+
+    const itemsActualizados = [...lista.items];
+    itemsActualizados[index] = actualizado;
+
+    const nuevaLista: ListaCompraGenerada = {
+      ...lista,
+      items: itemsActualizados,
+    };
+
+    await this.prisma.menu.update({
+      where: { id: menuId },
+      data: {
+        listaCompra: nuevaLista as unknown as Prisma.InputJsonValue,
+      },
+    });
+
+    return actualizado;
   }
 }
